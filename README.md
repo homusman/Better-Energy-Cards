@@ -4,9 +4,11 @@ Two Home Assistant dashboard cards sharing one HACS download: **live power flow*
 
 [Releases](https://github.com/homusman/Better-Energy-Cards/releases) · [Report a problem](https://github.com/homusman/Better-Energy-Cards/issues)
 
-![Synthetic power-flow and power-history example](docs/preview.svg)
+![Synthetic browser preview of the power-flow and power-history cards](docs/preview-light.png)
 
-The preview is generated from the cards' SVG with synthetic data; it is not a screenshot of a live GoodWe installation.
+[Dark-theme preview](docs/preview-dark.png)
+
+These isolated browser previews use synthetic data and test stand-ins for Home Assistant's shell components; they are not screenshots of a live GoodWe installation.
 
 ## Install with HACS
 
@@ -68,7 +70,7 @@ soc_decimals: 0
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `title` | Power flow | Card title |
+| `title` | None | Optional card title |
 | `min_power` | 10 | Watts below which a line is idle; 0–1,000,000 |
 | `show_energy` | true | Show recorded energy under bubbles |
 | `energy_mode` | today | `today` since HA local midnight, or `lifetime` meter totals |
@@ -104,7 +106,7 @@ show_home: true
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `title` | Power | Card title |
+| `title` | None | Optional card title |
 | `hours` | 24 | History window, 1–744 hours (31 days) |
 | `refresh_minutes` | 2 | Data reload interval, 0.25–1440 minutes |
 | `show_home` | true | Show calculated home-load line |
