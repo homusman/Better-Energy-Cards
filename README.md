@@ -4,6 +4,10 @@ Two Home Assistant dashboard cards sharing one HACS download: **live power flow*
 
 [Releases](https://github.com/homusman/Better-Energy-Cards/releases) · [Report a problem](https://github.com/homusman/Better-Energy-Cards/issues)
 
+![Synthetic power-flow and power-history example](docs/preview.svg)
+
+The preview is generated from the cards' SVG with synthetic data; it is not a screenshot of a live GoodWe installation.
+
 ## Install with HACS
 
 1. In HACS, open **Custom repositories**.
