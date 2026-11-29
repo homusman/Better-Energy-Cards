@@ -1,0 +1,6 @@
+{
+  "name": "Better Energy Cards",
+  "filename": "better-energy-cards.js",
+  "render_readme": true,
+  "homeassistant": "2026.3.0"
+}

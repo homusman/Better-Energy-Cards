@@ -1,0 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+const pkg=JSON.parse(readFileSync("package.json","utf8"));
+const tags=execFileSync("git",["tag","--list"],{encoding:"utf8"}).split(/\r?\n/).filter(t=>/^v\d+\.\d+\.\d+$/.test(t)).map(t=>t.slice(1).split(".").map(Number));
+tags.sort((a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2]);
+const last=tags.at(-1);
+const base=pkg.version.split(".").map(Number);
+const next=last && (last[0]>base[0] || last[0]===base[0] && last[1]>base[1] || last[0]===base[0] && last[1]===base[1] && last[2]>=base[2]) ? [last[0],last[1],last[2]+1] : base;
+pkg.version=next.join(".");
+writeFileSync("package.json",JSON.stringify(pkg,null,2)+"\n");
+const lock=JSON.parse(readFileSync("package-lock.json","utf8"));lock.version=pkg.version;lock.packages[""].version=pkg.version;
+writeFileSync("package-lock.json",JSON.stringify(lock,null,2)+"\n");
+if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,`version=${pkg.version}\n`);
+console.log(pkg.version);

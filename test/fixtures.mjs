@@ -1,0 +1,39 @@
+export const preferences = () => ({ energy_sources: [
+  { type: "solar", name: "Solar", stat_energy_from: "sensor.solar_energy", power_config: { stat_rate: "sensor.solar_power" } },
+  { type: "grid", name: "Grid", stat_energy_from: "sensor.grid_import_energy", stat_energy_to: "sensor.grid_export_energy", power_config: { stat_rate: "sensor.grid_power" } },
+  { type: "battery", name: "GoodWe 42 kWh", stat_energy_from: "sensor.battery_discharge_energy", stat_energy_to: "sensor.battery_charge_energy", stat_soc: "sensor.battery_soc", power_config: { stat_rate: "sensor.battery_power" } },
+] });
+
+export function mockHass(prefs = preferences(), hooks = {}) {
+  const requests = [];
+  const state = (value, unit, name, device_class = "power") => ({ state: String(value), attributes: { unit_of_measurement: unit, friendly_name: name, device_class } });
+  const states = {
+    "sensor.solar_power": state(1.5, "kW", "Solar power"),
+    "sensor.grid_power": state(500, "W", "Grid power"),
+    "sensor.battery_power": state(-200, "W", "Battery power"),
+    "sensor.battery_soc": state(64, "%", "Battery SoC", "battery"),
+    "sensor.solar_energy": state(20, "kWh", "Solar energy", "energy"),
+    "sensor.grid_import_energy": state(8, "kWh", "Imported", "energy"),
+    "sensor.grid_export_energy": state(5, "kWh", "Exported", "energy"),
+    "sensor.battery_discharge_energy": state(9, "kWh", "Discharged", "energy"),
+    "sensor.battery_charge_energy": state(12, "kWh", "Charged", "energy"),
+  };
+  return {
+    states, entities: {}, config: { time_zone: "Australia/Sydney" }, requests,
+    async callWS(message) {
+      requests.push(message);
+      if (hooks[message.type]) return hooks[message.type](message);
+      if (message.type === "energy/get_prefs") return prefs;
+      if (message.type === "recorder/statistics_during_period") {
+        const start = Date.parse(message.start_time);
+        const step = message.period === "hour" ? 3600000 : 300000;
+        const count = Math.max(1, Math.ceil((Date.now() - start) / step));
+        return Object.fromEntries(message.statistic_ids.map(id => [id, Array.from({ length: count }, (_, i) => ({
+          start: start + i * step, mean: Number(states[id]?.state ?? 0), change: 0.25,
+        }))]));
+      }
+      if (message.type === "history/history_during_period") return {};
+      throw new Error(`Unexpected API call: ${message.type}`);
+    },
+  };
+}

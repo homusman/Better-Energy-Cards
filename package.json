@@ -1,0 +1,22 @@
+{
+  "name": "better-energy-cards",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Energy-dashboard-derived live power flow and power history cards for Home Assistant",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "npm run build && npm test && node tools/validate.mjs",
+    "test:browser": "node test/browser.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "jsdom": "27.4.0",
+    "@playwright/test": "1.59.1"
+  }
+}

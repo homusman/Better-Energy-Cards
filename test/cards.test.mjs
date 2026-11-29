@@ -1,0 +1,190 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { preferences, mockHass } from "./fixtures.mjs";
+const { JSDOM } = createRequire(import.meta.url)("jsdom");
+const bundle = await readFile(new URL("../dist/better-energy-cards.js", import.meta.url), "utf8");
+const flush = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+function setup(t) {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/", runScripts: "outside-only", pretendToBeVisual: true });
+  const w = dom.window;
+  w.console.info = () => {};
+  w.Element.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, width: 640, height: 300, right: 640, bottom: 300 });
+  w.Element.prototype.setPointerCapture = function () { this._capture = true; };
+  w.Element.prototype.hasPointerCapture = function () { return !!this._capture; };
+  w.Element.prototype.releasePointerCapture = function () { this._capture = false; };
+  w.eval(bundle);
+  t.after(() => { w.document.body.replaceChildren(); w.close(); });
+  return w;
+}
+function card(w, kind, config = {}, hass = mockHass()) {
+  const el = w.document.createElement(`energy-power-${kind}-card`);
+  el.setConfig({ type: `custom:energy-power-${kind}-card`, ...config });
+  el.hass = hass;
+  w.document.body.append(el);
+  return el;
+}
+
+// The source types and layouts mirror the settings saved by HA's Energy dashboard.
+test("one resource registers both existing card types once", t => {
+  const w = setup(t);
+  assert.ok(w.customElements.get("energy-power-flow-card"));
+  assert.ok(w.customElements.get("energy-power-graph-card"));
+  assert.equal(w.customCards.length, 2);
+  w.eval(bundle);
+  assert.equal(w.customCards.length, 2);
+});
+
+test("flow derives a GoodWe battery, SoC and W/kW values without capacity assumptions", async t => {
+  const w = setup(t), hass = mockHass(), el = card(w, "flow", {}, hass);
+  await flush();
+  assert.equal(el._nodes.length, 3);
+  assert.equal(el._value(el._nodes[0]), 1500);
+  assert.equal(el._value(el._nodes[2]), -200);
+  assert.match(el.shadowRoot.textContent, /64%/);
+  assert.match(el.shadowRoot.textContent, /1.80 kW/);
+  assert.ok(hass.requests.some(request => request.types?.includes("change")));
+  assert.ok(el.shadowRoot.querySelector("svg"));
+});
+
+test("all battery and solar instances are preserved", async t => {
+  const w = setup(t), prefs = preferences();
+  prefs.energy_sources.push({ ...prefs.energy_sources[2], name: "Second battery" });
+  const el = card(w, "flow", { show_energy: false }, mockHass(prefs));
+  await flush();
+  assert.equal(el._nodes.filter(node => node.kind === "battery").length, 2);
+  assert.equal(el.shadowRoot.querySelectorAll('[data-k="soc"]').length, 2);
+});
+
+test("split power inputs, inversion and older nested layouts are understood", t => {
+  const w = setup(t), el = card(w, "flow", { invert_grid: true, show_energy: false });
+  const terms = el._terms({ power_config: { stat_rate_from: "sensor.grid_power", stat_rate_to: "sensor.battery_power" } });
+  assert.deepEqual(JSON.parse(JSON.stringify(terms)), [{ id: "sensor.grid_power", sign: 1 }, { id: "sensor.battery_power", sign: -1 }]);
+  assert.equal(el._terms({ power: [{ power_config: { stat_rate: "sensor.solar_power", stat_rate_inverted: true } }] })[0].sign, -1);
+  assert.equal(el._value({ kind: "grid", terms: [{ id: "sensor.grid_power", sign: 1 }] }), -500);
+});
+
+test("an ambiguous legacy inverter power sensor is never silently guessed", t => {
+  const w = setup(t), hass = mockHass();
+  hass.entities = { "sensor.energy": { device_id: "goodwe" }, "sensor.solar_power": { device_id: "goodwe" }, "sensor.grid_power": { device_id: "goodwe" } };
+  const el = card(w, "flow", {}, hass);
+  assert.equal(el._findPower("sensor.energy"), null);
+});
+
+test("unavailable and nonfinite readings do not become zero power or a partial home total", async t => {
+  const w = setup(t), hass = mockHass(); hass.states["sensor.battery_power"].state = "unavailable";
+  const el = card(w, "flow", {}, hass); await flush();
+  assert.equal(el._value(el._nodes[2]), null);
+  assert.equal(el.shadowRoot.querySelector('[data-home] .val')?.textContent, "—");
+  hass.states["sensor.battery_power"].state = "Infinity";
+  assert.equal(el._value(el._nodes[2]), null);
+});
+
+test("HA errors and absent power mappings have readable empty states", async t => {
+  const w = setup(t), noPrefs = mockHass(preferences(), { "energy/get_prefs": async () => { throw { code: "not_found" }; } });
+  const flow = card(w, "flow", {}, noPrefs); await flush();
+  assert.match(flow.shadowRoot.textContent, /hasn't been set up/);
+  const graph = card(w, "graph", {}, mockHass({ energy_sources: [{ type: "battery" }] })); await flush();
+  assert.match(graph.shadowRoot.textContent, /Select power sensors/);
+});
+
+test("history graph loads statistics and exposes source layers", async t => {
+  const w = setup(t), graph = card(w, "graph", { hours: 2 }); await flush();
+  assert.equal(graph._data.nodes.length, 3);
+  assert.equal(graph._data.nodes[0].v[0], 1500);
+  assert.ok(graph.shadowRoot.querySelector(".area"));
+  assert.ok(graph._energyOutsideHandler);
+});
+
+test("statistics accept ISO, seconds and milliseconds", async t => {
+  const w = setup(t), el = card(w, "graph", { hours: 1 }); await flush();
+  const t0 = 1800000000000, bucket = 300000;
+  el._hass = mockHass(preferences(), { "recorder/statistics_during_period": () => ({ "sensor.solar_power": [
+    { start: new Date(t0).toISOString(), mean: 1 }, { start: (t0 + bucket)/1000, mean: 2 }, { start: t0 + 2*bucket, mean: 3 },
+  ] }) });
+  const result = await el._fetch(["sensor.solar_power"], t0, 3, "5minute", bucket);
+  assert.deepEqual([...result["sensor.solar_power"]], [1000, 2000, 3000]);
+});
+
+test("raw history fallback keeps unknown samples as gaps", async t => {
+  const w = setup(t), el = card(w, "graph", { hours: 1 }); await flush();
+  const t0 = Date.now()-1800000, bucket = 300000;
+  el._hass = mockHass(preferences(), {
+    "recorder/statistics_during_period": () => ({}),
+    "history/history_during_period": () => ({ "sensor.solar_power": [{ lu: t0/1000, s: "1" }, { lu: (t0+2*bucket)/1000, s: "unavailable" }] }),
+  });
+  const result = await el._fetch(["sensor.solar_power"], t0, 4, "5minute", bucket);
+  assert.equal(result["sensor.solar_power"][0], 1000);
+  assert.ok(Number.isNaN(result["sensor.solar_power"][2]));
+});
+
+test("local midnight stays correct through Sydney daylight saving", t => {
+  const w = setup(t), el = card(w, "flow");
+  const actualNow = w.Date.now;
+  w.Date.now = () => Date.parse("2026-10-04T01:00:00Z");
+  assert.equal(el._dayStart().toISOString(), "2026-10-03T14:00:00.000Z");
+  w.Date.now = actualNow;
+});
+
+test("configuration is bounded and visual editor keeps advanced YAML options", t => {
+  const w = setup(t), graph = w.document.createElement("energy-power-graph-card");
+  assert.throws(() => graph.setConfig({ hours: 1000000 }), /hours/);
+  assert.throws(() => graph.setConfig({ refresh_minutes: 0 }), /refresh_minutes/);
+  const editor = w.customElements.get("energy-power-flow-card").getConfigElement();
+  editor.setConfig({ type: "custom:energy-power-flow-card", free_window: { start: "12:00", end: "15:00" } });
+  let changed;
+  editor.addEventListener("config-changed", event => changed = event.detail.config);
+  const checkbox = editor.shadowRoot.querySelector('[data-key="invert_battery"]'); checkbox.checked = true;
+  checkbox.dispatchEvent(new w.Event("change"));
+  assert.equal(changed.invert_battery, true);
+  assert.equal(changed.free_window.start, "12:00");
+});
+
+test("detach clears polling and document listeners; reattach restores graph interaction", async t => {
+  const w = setup(t), el = card(w, "graph", { hours: 1 }); await flush();
+  const old = el._energyOutsideHandler;
+  el.remove();
+  assert.equal(el._refreshTimer, undefined);
+  assert.equal(el._energyOutsideHandler, null);
+  w.document.body.append(el); await flush();
+  assert.ok(el._energyOutsideHandler);
+  assert.notEqual(el._energyOutsideHandler, old);
+});
+
+test("labels and titles are escaped in both cards", async t => {
+  const w = setup(t), title = '<img src=x onerror="alert(1)">';
+  for (const kind of ["flow", "graph"]) {
+    const el = card(w, kind, { title, hours: 1 }); await flush();
+    assert.equal(el.shadowRoot.querySelector("img"), null);
+    assert.ok(el.shadowRoot.textContent.includes(title));
+  }
+});
+
+test("cards only issue read-only Energy, statistics and history requests", async t => {
+  const w = setup(t), hass = mockHass();
+  card(w, "flow", {}, hass); card(w, "graph", { hours: 1 }, hass); await flush();
+  assert.ok(hass.requests.length >= 3);
+  assert.ok(hass.requests.every(message => ["energy/get_prefs", "recorder/statistics_during_period", "history/history_during_period"].includes(message.type)));
+});
+
+
+test("a config change cannot be overwritten by an older pending Energy response", async t => {
+  const w = setup(t);
+  let resolveOld;
+  let calls = 0;
+  const hass = mockHass(preferences(), { "energy/get_prefs": () => ++calls === 1 ? new Promise(resolve => resolveOld = resolve) : preferences() });
+  const el = card(w, "flow", { show_energy: false }, hass);
+  await flush();
+  el.setConfig({ type: "custom:energy-power-flow-card", title: "New title", show_energy: false });
+  await flush();
+  resolveOld({ energy_sources: [] }); await flush();
+  assert.equal(el._nodes.length, 3);
+  assert.ok(el.shadowRoot.textContent.includes("New title"));
+});
+
+test("missing one side of a split grid measurement is not a valid net reading", t => {
+  const w = setup(t), el = card(w, "flow");
+  assert.equal(el._value({kind:"grid",terms:[{id:"sensor.grid_power",sign:1},{id:"sensor.missing",sign:-1}]}), null);
+});

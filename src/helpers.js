@@ -1,0 +1,47 @@
+export const VERSION = __CARD_VERSION__;
+
+export function timestampMs(value) {
+  if (typeof value === "number") return Math.abs(value) < 1e11 ? value * 1000 : value;
+  return Date.parse(value);
+}
+
+export function localDayStart(now, timeZone) {
+  const format = new Intl.DateTimeFormat("en-CA", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit",
+    minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  const parts = (ms) => Object.fromEntries(format.formatToParts(new Date(ms)).map(p => [p.type, p.value]));
+  const today = parts(now);
+  const midnight = Date.UTC(+today.year, +today.month - 1, +today.day);
+  let guess = midnight;
+  for (let i = 0; i < 4; i++) {
+    const p = parts(guess);
+    const offset = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - guess;
+    const next = midnight - offset;
+    if (next === guess) break;
+    guess = next;
+  }
+  return new Date(guess);
+}
+
+export function registerCard(type, constructor, name, description) {
+  if (!customElements.get(type)) customElements.define(type, constructor);
+  window.customCards ??= [];
+  if (!window.customCards.some(card => card.type === type)) {
+    window.customCards.push({ type, name, description, preview: true });
+  }
+}
+
+export function validateConfig(config, graph = false) {
+  if (!config || typeof config !== "object") throw new Error("Card configuration is required.");
+  const ranges = graph ? { hours: [1, 744], refresh_minutes: [0.25, 1440] }
+    : { min_power: [0, 1000000], refresh_minutes: [0.25, 1440], energy_refresh_minutes: [0.25, 1440], soc_decimals: [0, 2] };
+  for (const [key, [min, max]] of Object.entries(ranges)) {
+    if (config[key] !== undefined && (!Number.isFinite(Number(config[key])) || Number(config[key]) < min || Number(config[key]) > max)) {
+      throw new Error(`${key} must be between ${min} and ${max}.`);
+    }
+  }
+  if (config.energy_mode !== undefined && !["today", "lifetime"].includes(config.energy_mode)) {
+    throw new Error("energy_mode must be today or lifetime.");
+  }
+}

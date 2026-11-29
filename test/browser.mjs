@@ -1,0 +1,67 @@
+import { createServer } from "node:http";
+import { readFile, mkdir } from "node:fs/promises";
+import { createRequire } from "node:module";
+import assert from "node:assert/strict";
+const { chromium } = createRequire(import.meta.url)("@playwright/test");
+const fixture = await readFile("test/fixtures.mjs", "utf8");
+const bundle = await readFile("dist/better-energy-cards.js", "utf8");
+const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+  body{font:16px Arial;margin:24px;background:#f2f4f7;color:#18222b;--primary-text-color:#18222b;--secondary-text-color:#5d6874;--divider-color:#d1d7df;--card-background-color:#fff;--primary-color:#03a9f4}
+  body.dark{background:#10151c;color:#e6edf3;--primary-text-color:#e6edf3;--secondary-text-color:#a2afbd;--divider-color:#3b4652;--card-background-color:#202832}
+  h1{font-size:24px;margin-bottom:6px}.intro{color:var(--secondary-text-color);margin-bottom:24px}
+  main{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}ha-card{display:block;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:16px;overflow:hidden}
+  @media(max-width:800px){main{grid-template-columns:1fr}}
+</style></head><body><h1>Better Energy Cards</h1><div class="intro">Synthetic GoodWe 42 kWh example · Sources configured once in the Energy dashboard</div><main></main>
+<script>
+customElements.define('ha-card',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML='<style>:host{display:block;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:16px;box-sizing:border-box}</style><slot></slot>';}});
+customElements.define('ha-icon',class extends HTMLElement{connectedCallback(){this.textContent=({'mdi:solar-power':'☀','mdi:transmission-tower':'↕','mdi:battery-high':'▰','mdi:home':'⌂'})[this.getAttribute('icon')]||'';this.style.fontSize='28px';}});
+</script><script src="/better-energy-cards.js"></script><script type="module">
+import {mockHass} from '/fixtures.mjs';
+if(location.search.includes('dark'))document.body.classList.add('dark');
+window.demoHass=mockHass();
+const read=window.demoHass.callWS.bind(window.demoHass);
+window.demoHass.callWS=async message=>{
+ const result=await read(message);
+ if(message.types?.includes('mean'))for(const [id,rows] of Object.entries(result))rows.forEach((row,i)=>{
+  const phase=i/Math.max(1,rows.length-1);
+  if(id==='sensor.solar_power')row.mean=1.5*(0.4+0.6*Math.sin(phase*Math.PI));
+  if(id==='sensor.grid_power')row.mean=500*Math.cos(phase*Math.PI*3);
+  if(id==='sensor.battery_power')row.mean=phase<0.4?-350:phase<0.75?700:100;
+ });
+ return result;
+};
+for(const kind of ['flow','graph']){const card=document.createElement('energy-power-'+kind+'-card');card.setConfig({type:'custom:energy-power-'+kind+'-card',hours:6});card.hass=window.demoHass;document.querySelector('main').append(card);}
+</script></body></html>`;
+const server = createServer((req, res) => {
+  const path = req.url.split("?")[0];
+  res.setHeader("Content-Type", path.endsWith(".js") || path.endsWith(".mjs") ? "text/javascript" : "text/html");
+  res.end(path === "/fixtures.mjs" ? fixture : path === "/better-energy-cards.js" ? bundle : html);
+});
+await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+const browser = await chromium.launch({ headless: true, ...(process.env.BEC_BROWSER ? { executablePath: process.env.BEC_BROWSER } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1360, height: 1000 }, deviceScaleFactor: 1 });
+  const errors=[]; page.on("pageerror", error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.waitForSelector("energy-power-flow-card svg");
+  await page.waitForSelector("energy-power-graph-card .hit");
+  assert.equal(await page.locator('energy-power-flow-card [data-k="soc"] text').textContent(), "64%");
+  await mkdir("docs", { recursive: true });
+  await page.screenshot({ path: "docs/preview-light.png", fullPage: true });
+  await page.evaluate(() => document.body.classList.add("dark"));
+  await page.screenshot({ path: "docs/preview-dark.png", fullPage: true });
+  const hit=page.locator("energy-power-graph-card .hit");
+  const box=await hit.boundingBox();
+  await page.mouse.move(box.x+box.width*0.15,box.y+box.height/2);
+  await page.mouse.down(); await page.mouse.move(box.x+box.width*0.8,box.y+box.height/2,{steps:10}); await page.mouse.up();
+  assert.match(await page.locator("energy-power-graph-card .tip").textContent(), /Energy over selected period/);
+  await page.mouse.click(20,20);
+  assert.equal(await page.locator("energy-power-graph-card .tip").isVisible(), false);
+  await page.evaluate(() => { const graph=document.querySelector('energy-power-graph-card'); graph.remove(); document.querySelector('main').append(graph); });
+  await page.waitForSelector("energy-power-graph-card .hit");
+  assert.equal(await page.evaluate(() => typeof document.querySelector('energy-power-graph-card')._energyOutsideHandler), "function");
+  await page.setViewportSize({width:390,height:844});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  assert.deepEqual(errors,[]);
+  console.log("Browser checks passed: light/dark render, SoC, range selection, clear, reconnect, mobile width.");
+} finally { await browser.close(); await new Promise(resolve=>server.close(resolve)); }

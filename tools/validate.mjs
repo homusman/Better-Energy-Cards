@@ -1,0 +1,17 @@
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { Script } from "node:vm";
+import assert from "node:assert/strict";
+const hacs=JSON.parse(await readFile("hacs.json","utf8"));
+const pkg=JSON.parse(await readFile("package.json","utf8"));
+assert.equal(hacs.filename,"better-energy-cards.js");
+assert.equal(hacs.name,"Better Energy Cards");
+assert.match(pkg.version,/^\d+\.\d+\.\d+$/);
+const source=await readFile(`dist/${hacs.filename}`,"utf8");
+new Script(source);
+for(const type of ["energy-power-flow-card","energy-power-graph-card","better-energy-cards-editor"])assert.ok(source.includes(type));
+assert.ok(source.includes(pkg.version));
+assert.ok(!/callService|call_service|(?<![\w$])fetch\(|XMLHttpRequest|WebSocket\(/.test(source));
+const expected=createHash("sha256").update(source).digest("hex");
+assert.equal((await readFile("dist/better-energy-cards.js.sha256","utf8")).split(" ")[0],expected);
+console.log("HACS manifest, bundle syntax, version, card registrations, read-only surface and SHA-256 verified.");
