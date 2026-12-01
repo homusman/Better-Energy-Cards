@@ -2,10 +2,10 @@ import { createServer } from "node:http";
 import { readFile, mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
-const { chromium } = createRequire(import.meta.url)("@playwright/test");
+const { chromium, webkit, devices } = createRequire(import.meta.url)("@playwright/test");
 const fixture = await readFile("test/fixtures.mjs", "utf8");
 const bundle = await readFile("dist/better-energy-cards.js", "utf8");
-const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
   body{font:16px Arial;margin:24px;background:#f2f4f7;color:#18222b;--primary-text-color:#18222b;--secondary-text-color:#5d6874;--divider-color:#d1d7df;--card-background-color:#fff;--primary-color:#03a9f4}
   body.dark{background:#10151c;color:#e6edf3;--primary-text-color:#e6edf3;--secondary-text-color:#a2afbd;--divider-color:#3b4652;--card-background-color:#202832}
   h1{font-size:24px;margin-bottom:6px}.intro{color:var(--secondary-text-color);margin-bottom:24px}
@@ -30,7 +30,12 @@ window.demoHass.callWS=async message=>{
  });
  return result;
 };
-for(const kind of ['flow','graph']){const card=document.createElement('energy-power-'+kind+'-card');card.setConfig({type:'custom:energy-power-'+kind+'-card',hours:6});card.hass=window.demoHass;document.querySelector('main').append(card);}
+for(const kind of ['flow','graph']){
+ const card=document.createElement('energy-power-'+kind+'-card');
+ const config={type:'custom:energy-power-'+kind+'-card',hours:6};
+ if(location.search.includes('late')){card.hass=window.demoHass;document.querySelector('main').append(card);card.setConfig(config);}
+ else{card.setConfig(config);card.hass=window.demoHass;document.querySelector('main').append(card);}
+}
 </script></body></html>`;
 const server = createServer((req, res) => {
   const path = req.url.split("?")[0];
@@ -38,7 +43,8 @@ const server = createServer((req, res) => {
   res.end(path === "/fixtures.mjs" ? fixture : path === "/better-energy-cards.js" ? bundle : html);
 });
 await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-const browser = await chromium.launch({ headless: true, ...(process.env.BEC_BROWSER ? { executablePath: process.env.BEC_BROWSER } : {}) });
+const engine = process.env.BEC_ENGINE === "webkit" ? webkit : chromium;
+const browser = await engine.launch({ headless: true, ...(process.env.BEC_BROWSER ? { executablePath: process.env.BEC_BROWSER } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1360, height: 1000 }, deviceScaleFactor: 1 });
   const errors=[]; page.on("pageerror", error => errors.push(error.message));
@@ -64,4 +70,21 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   assert.deepEqual(errors,[]);
   console.log("Browser checks passed: light/dark render, SoC, range selection, clear, reconnect, mobile width.");
+  const profiles = process.env.BEC_ENGINE === "webkit" ? ["iPhone 13", "iPad (gen 7)"] : ["Pixel 7", "Galaxy Tab S4"];
+  for (const profile of profiles) {
+    for (const late of [false, true]) {
+      const context = await browser.newContext(devices[profile]);
+      const phone = await context.newPage();
+      const mobileErrors = []; phone.on("pageerror", error => mobileErrors.push(error.message));
+      await phone.goto(`http://127.0.0.1:${server.address().port}/?${late ? "late" : "normal"}`);
+      await phone.waitForSelector("energy-power-flow-card svg");
+      await phone.waitForSelector("energy-power-graph-card .hit");
+      assert.equal(await phone.locator('energy-power-flow-card [data-k="soc"] text').textContent(), "64%");
+      assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      await phone.locator("energy-power-graph-card .hit").tap();
+      assert.deepEqual(mobileErrors, [], `${profile} initial load ${late ? "late" : "normal"}`);
+      console.log(`Fresh mobile load passed: ${profile}, ${late ? "late" : "normal"} config, engine ${process.env.BEC_ENGINE || "chromium"}`);
+      await context.close();
+    }
+  }
 } finally { await browser.close(); await new Promise(resolve=>server.close(resolve)); }
