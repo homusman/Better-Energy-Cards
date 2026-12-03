@@ -231,7 +231,7 @@ test("a slow response from an old range cannot replace the new selected range",a
  const w=setup(t);let release;
  const hass=mockHass(preferences(),{"recorder/statistics_during_period":message=>message.types.includes("change") ? new Promise(resolve=>release=resolve) : {}});
  const graph=card(w,"graph",{hours:168},hass);await flush();
- graph._mode="power";graph._range={start:Date.now()-3600000,end:Date.now()};graph._generation++;graph._loading=false;graph._load();await flush();
+ graph._rangeMode="calendar";graph._mode="power";graph._range={start:Date.now()-3600000,end:Date.now()};graph._generation++;graph._loading=false;graph._load();await flush();
  assert.equal(graph._data.energy,undefined);
  release({});await flush();assert.equal(graph._data.energy,undefined);
 });
@@ -248,8 +248,31 @@ test("date picker lazy-load rebuild remains inside the card",async t=>{
 
 test("range errors keep the mode switch usable",async t=>{
  const w=setup(t),graph=card(w,"graph",{hours:168},mockHass());await flush();
- graph._mode="power";graph._range={start:Date.now()-365*86400000,end:Date.now()};graph._generation++;graph._load();await flush();
+ graph._rangeMode="calendar";graph._mode="power";graph._range={start:Date.now()-365*86400000,end:Date.now()};graph._generation++;graph._load();await flush();
  assert.match(graph.shadowRoot.textContent,/longer than 62 days/);
  const select=graph.shadowRoot.querySelector('[aria-label="History view"]');select.value="energy";select.dispatchEvent(new w.Event("change"));await flush();
  assert.equal(graph._data.energy,true);assert.equal(graph._data.period,"month");
+});
+
+
+test("Now resets rolling/monthly energy to today's complete power domain and spreads ticks",async t=>{
+ const w=setup(t),graph=card(w,"graph",{hours:168,render_mode:"energy",energy_bucket:"month"});await flush();
+ graph.shadowRoot.querySelector('[aria-label="Now"]').click();await flush();
+ assert.equal(graph._mode,"power");assert.equal(graph._bucketMode,"auto");assert.equal(graph._rangeMode,"calendar");
+ assert.equal(graph._data.energy,undefined);
+ const start=graph._range.start,end=graph._range.end;
+ assert.ok(end-start>=23*3600000 && end-start<=25*3600000);
+ const ticks=[...graph.shadowRoot.querySelectorAll('.time-tick')];
+ assert.equal(ticks.length,5);
+ assert.equal(ticks[0].getAttribute('x'),'48.0');assert.equal(ticks[4].getAttribute('x'),'628.0');
+ assert.ok(ticks.every(tick=>!/[A-Za-z]/.test(tick.textContent)));
+});
+
+test("weekly override queries daily counters and last N hours rolls independently of calendar",async t=>{
+ const w=setup(t),hass=mockHass(),graph=card(w,"graph",{hours:720,render_mode:"energy",energy_bucket:"week"},hass);await flush();
+ assert.equal(graph._data.period,"week");
+ assert.equal(hass.requests.find(r=>r.types?.includes('change')).period,'day');
+ const input=graph.shadowRoot.querySelector('[aria-label="Last hours"]');input.value='6';input.dispatchEvent(new w.Event('change'));await flush();
+ assert.ok(Math.abs(graph._data.tEnd-graph._data.t0-6*3600000)<300001);
+ assert.equal(graph._rollingHours,6);
 });

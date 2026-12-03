@@ -1,11 +1,10 @@
-# Better Energy Cards — power and energy history
+# Better Energy Cards — flexible history controls
 
-The Power Graph now includes Home Assistant's native Energy date picker for day, week, month, year and custom ranges. Auto displays short ranges as power traces, longer ranges as daily energy bars, and ranges beyond 62 days as monthly bars. A View control selects Power or Energy explicitly; short energy ranges use hourly buckets.
+- Choose Hourly, Daily, Weekly or Monthly energy buckets independently of the calendar range, or leave Auto enabled. Weekly bars sum daily energy-counter changes, align to Monday and preserve partial first/last weeks within the selected range. Opposite energy directions remain separate. A 2,000-bucket limit bounds rendering and queries.
+- Add Range → Last N hours alongside the native HA calendar picker, with a 1–744-hour field. The window advances on refresh; Calendar restores the selected native date range.
+- Now always returns to the current HA-local midnight-to-midnight day in Power view, clearing the energy-bucket override. This also applies to the native picker's Now action.
+- Fix crowded early-day time labels: ticks span the complete selected time axis, including future hours, and short power ranges show compact time-only labels.
 
-Energy bars display full solar production, grid import/export and every battery's charge/discharge separately, using existing Recorder energy-counter changes in kWh. Opposite directions within the same bucket are preserved. There is no inferred allocation of solar or grid energy to destinations. Household consumption is labelled Home (balance) when calculated, including losses and measurement differences. Missing statistics remain unavailable.
+The visual editor exposes initial range, rolling hours and energy bucket size. Existing YAML remains supported. Recorded energy counters are used for energy bars; missing data is not invented. Calendar buckets use HA's timezone and handle daylight saving. Partial recorded periods can have incomplete totals.
 
-Existing graphs with an explicit `hours` setting retain rolling history. Enable `date_picker: true` in YAML or the visual editor to use the new picker. New graphs without explicit hours use it by default. The default collection key is `energy_better_graph`; set `collection_key` to share or separate date selections. Previous-period comparison is disabled. Power views are limited to 62 days. Energy requires energy counters selected in Energy settings; power requires power sensors.
-
-Validation covers dual batteries, simultaneous opposite flows, missing versus zero data, old-response races, date-picker lifecycle and Sydney daylight-saving calendar boundaries. Desktop/mobile Chromium and WebKit browser checks use synthetic data and stand-ins for HA's native picker and collection; this is not live HA hardware verification. The native frontend interfaces were checked against Core 2026.10.4's bundled frontend.
-
-Install or update through HACS, reload the frontend, then enable the date picker on existing graph cards. The release includes a bundled JavaScript file and SHA-256 checksum. No backend or inverter configuration is modified.
+Validation includes unit/component tests and isolated Chromium/WebKit desktop/mobile browser checks with synthetic data and HA UI stand-ins. Live HA verification remains necessary. Update through HACS and reload the frontend. No backend or inverter changes are made.

@@ -41,6 +41,9 @@ export function validateConfig(config, graph = false) {
       throw new Error(`${key} must be between ${min} and ${max}.`);
     }
   }
+  if (graph && config.last_hours !== undefined && (!Number.isFinite(Number(config.last_hours)) || Number(config.last_hours)<1 || Number(config.last_hours)>744)) throw new Error("last_hours must be between 1 and 744.");
+  if (graph && config.range_mode !== undefined && !["calendar","rolling"].includes(config.range_mode)) throw new Error("range_mode must be calendar or rolling.");
+  if (graph && config.energy_bucket !== undefined && !["auto","hour","day","week","month"].includes(config.energy_bucket)) throw new Error("energy_bucket must be auto, hour, day, week or month.");
   if (graph && config.render_mode !== undefined && !["auto","power","energy"].includes(config.render_mode)) throw new Error("render_mode must be auto, power or energy.");
   if (graph && config.collection_key !== undefined && (typeof config.collection_key !== "string" || !/^energy_[a-zA-Z0-9_-]+$/.test(config.collection_key))) throw new Error("collection_key must start with energy_ and contain letters, numbers, underscores or hyphens.");
   if (config.energy_mode !== undefined && !["today", "lifetime"].includes(config.energy_mode)) {

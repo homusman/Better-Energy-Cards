@@ -30,3 +30,12 @@ test("missing statistics stay unknown, measured zero stays zero, invalid correct
  const values=bucketValues([{start:start/1000,change:0},{start:new Date(start+3600000).toISOString(),change:2},{start:start+2*3600000,change:-9}],buckets);
  assert.equal(values[0],0);assert.equal(values[1],2);assert.ok(Number.isNaN(values[2]));assert.ok(Number.isNaN(values[3]));
 });
+
+
+test("weekly energy buckets follow Monday boundaries and preserve clipped range edges",()=>{
+ const tz="Australia/Sydney",start=zonedDate(2026,10,1,tz),end=zonedDate(2026,11,1,tz);
+ const weeks=energyBuckets(start,end,"week",tz);
+ assert.equal(weeks.length,5);assert.equal(weeks[0].start,start);assert.equal(weeks.at(-1).end,end);
+ assert.equal(weeks[0].end,zonedDate(2026,10,5,tz));
+ for(let i=1;i<weeks.length;i++)assert.equal(weeks[i].start,weeks[i-1].end);
+});

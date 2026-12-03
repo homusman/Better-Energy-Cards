@@ -27,10 +27,11 @@ export function energyBuckets(start, end, period, timeZone) {
   }
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone, year:"numeric", month:"numeric", day:"numeric" }).formatToParts(start).map(x => [x.type,x.value]));
   let date = new Date(Date.UTC(+p.year,+p.month-1,period === "month" ? 1 : +p.day));
+  if (period === "week") date.setUTCDate(date.getUTCDate()-((date.getUTCDay()+6)%7));
   while (true) {
     const t = zonedDate(date.getUTCFullYear(), date.getUTCMonth()+1, date.getUTCDate(), timeZone);
     const next = new Date(date);
-    if (period === "month") next.setUTCMonth(next.getUTCMonth()+1); else next.setUTCDate(next.getUTCDate()+1);
+    if (period === "month") next.setUTCMonth(next.getUTCMonth()+1); else next.setUTCDate(next.getUTCDate()+(period === "week" ? 7 : 1));
     const finish = zonedDate(next.getUTCFullYear(), next.getUTCMonth()+1, next.getUTCDate(), timeZone);
     if (t >= end) break;
     out.push({start:Math.max(t,start),end:Math.min(finish,end)});

@@ -94,7 +94,7 @@ Windows may cross midnight. Daily totals use Recorder energy changes, so they ma
 
 ## Power and energy graph
 
-One card now shows power traces for short ranges and energy bars for longer ranges, selected with **Home Assistant's native Energy date picker**: day, week, month, year and custom date ranges. The picker uses HA's own translations, presets and date navigation; its comparison feature is disabled because this card does not plot a previous period. Calendar boundaries follow HA's configured timezone, including daylight saving.
+One card now shows power traces for short ranges and energy bars for longer ranges, selected with **Home Assistant's native Energy date picker**: day, week, month, year and custom date ranges. The picker uses HA's own translations, presets and date navigation; its comparison feature is disabled because this card does not plot a previous period. Calendar boundaries follow HA's configured timezone, including daylight saving. Alongside the native picker, **Range → Last N hours** and the Hours field provide a rolling 1–744-hour range refreshed with the graph. Switch back to Calendar to restore the selected calendar dates. **Now** always resets to the current local day in Power view, clearing bucket overrides; the native picker's Now action has the same behaviour.
 
 ```yaml
 type: custom:energy-power-graph-card
@@ -104,7 +104,7 @@ render_mode: auto
 show_home: true
 ```
 
-**Auto:** ranges up to two days show sampled power traces; longer ranges up to 62 days show daily energy bars; longer ranges show monthly bars. The **View** control also allows Power or Energy explicitly. Energy on a short range uses hourly bars. Power views are limited to 62 days to bound requests. Today and other incomplete periods include empty future space; unrecorded data is not filled with invented energy.
+**Auto:** ranges up to two days show sampled power traces; longer ranges up to 62 days show daily energy bars; longer ranges show monthly bars. The **View** control also allows Power or Energy explicitly. **Energy buckets** selects Auto, Hourly, Daily, Weekly or Monthly independently of the calendar range; selecting a bucket switches to Energy view. Weekly buckets start on Monday and clip to the selected range, so the first/last week can be partial. Weekly bars sum daily energy-counter changes. More than 2,000 buckets requires a coarser selection. Energy on a short range uses hourly bars. Power views are limited to 62 days to bound requests. Today and other incomplete periods include empty future space; unrecorded data is not filled with invented energy.
 
 ### Energy accounting
 
@@ -128,6 +128,9 @@ Existing YAML containing `hours` retains its rolling window unless `date_picker:
 | `title` | None | Optional card title |
 | `date_picker` | true for new cards | Show the native picker; existing explicit `hours` configurations default to false |
 | `collection_key` | `energy_better_graph` | Shared date selection group; must start with `energy_`. Give graphs different keys for independent ranges. Use the same key as stock Energy cards to synchronize them. |
+| `energy_bucket` | `auto` | Initial energy aggregation: auto, hour, day, week or month |
+| `range_mode` | calendar with picker; rolling otherwise | Initial calendar or rolling range |
+| `last_hours` | 24, or existing hours | Initial Last N hours value, 1–744 |
 | `render_mode` | `auto` | Initial Auto, Power or Energy view; the View control can change this while open |
 | `hours` | 24 | Rolling range, 1–744 hours, when the picker is disabled |
 | `refresh_minutes` | 2 | Data reload interval, 0.25–1440 minutes |
@@ -150,7 +153,7 @@ The cards refresh while attached to a dashboard. Timers and collection subscript
 
 ## Manual installation and rollback
 
-Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.2.0` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
+Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.2.1` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
 
 To roll back, select an earlier release in HACS and fully reload the frontend. To return to your old manual files, remove the HACS resource and restore the original resource entries, then reload. No backend entities, inverter settings, services or Recorder data are modified by installation or removal.
 

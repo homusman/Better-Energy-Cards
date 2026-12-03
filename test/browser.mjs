@@ -89,6 +89,16 @@ try {
   await page.waitForFunction(()=>document.querySelector('energy-power-graph-card')._data?.energy);
   assert.equal(await page.evaluate(()=>document.querySelector('energy-power-graph-card')._data.period),"hour");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await page.locator('energy-power-graph-card select[aria-label="Energy bucket size"]').selectOption('week');
+  await page.waitForFunction(()=>document.querySelector('energy-power-graph-card')._data?.period==='week');
+  await page.locator('energy-power-graph-card select[aria-label="History range"]').selectOption('rolling');
+  await page.locator('energy-power-graph-card input[aria-label="Last hours"]').fill('6');
+  await page.locator('energy-power-graph-card input[aria-label="Last hours"]').dispatchEvent('change');
+  await page.waitForFunction(()=>document.querySelector('energy-power-graph-card')._rollingHours===6);
+  await page.locator('energy-power-graph-card button[aria-label="Now"]').click();
+  await page.waitForFunction(()=>document.querySelector('energy-power-graph-card')._mode==='power' && !document.querySelector('energy-power-graph-card')._data?.energy);
+  assert.equal(await page.locator('energy-power-graph-card .time-tick').count(),5);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.deepEqual(errors,[]);
   console.log("Calendar checks passed: day/week/year ranges, automatic modes, manual hourly energy, mobile width.");
   const profiles = process.env.BEC_ENGINE === "webkit" ? ["iPhone 13", "iPad (gen 7)"] : ["Pixel 7", "Galaxy Tab S4"];

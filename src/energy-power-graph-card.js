@@ -88,6 +88,9 @@ class EnergyPowerGraphCard extends HTMLElement {
     this._data = null;
     this._range = null;
     this._mode = this._config.render_mode;
+    this._bucketMode=this._config.energy_bucket || "auto";
+    this._rangeMode=this._config.range_mode || (this._config.date_picker ? "calendar" : "rolling");
+    this._rollingHours=Number(this._config.last_hours || this._config.hours || 24);
     this._at = 0;
     this._message("Loading…");
     if (this._hass) this.hass = this._hass;
@@ -130,7 +133,7 @@ class EnergyPowerGraphCard extends HTMLElement {
     if (!hass || !this._config || !this.isConnected) return;
     if (this._dateCard) this._dateCard.hass = hass;
     this._setupDates();
-    if (this._config.date_picker && !this._range) return;
+    if (this._config.date_picker && this._rangeMode !== "rolling" && !this._range) return;
     if (!this._loading && Date.now() - this._at > this._config.refresh_minutes * 60000) this._load();
   }
 
@@ -141,7 +144,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       this._calendarHost = this.shadowRoot.querySelector(".calendar");
     }
     this.shadowRoot.querySelector(".plot-content").innerHTML = html;
-    this._calendarHost.hidden = !this._config?.date_picker;
+    this._calendarHost.hidden = !this._config?.date_picker || this._rangeMode === "rolling";
   }
 
   _disconnectDates() {
@@ -168,6 +171,12 @@ class EnergyPowerGraphCard extends HTMLElement {
       const mount = (previous) => {
         const picker=helpers.createCardElement({type:"energy-date-selection",collection_key:key,disable_compare:true});
         picker.hass=this._hass;
+        picker.addEventListener("click",event=>{
+          const nowLabel=this._hass.localize?.("ui.panel.lovelace.components.energy_period_selector.now") || "Now";
+          if (event.composedPath().some(node=>["ha-button","ha-icon-button"].includes(node.localName) && (node.label===nowLabel || node.getAttribute?.("aria-label")===nowLabel || node.textContent?.trim()===nowLabel))) {
+            event.preventDefault();event.stopPropagation();this._goNow();
+          }
+        },true);
         picker.addEventListener("ll-rebuild",event=>{
           event.stopPropagation();
           if (this.isConnected && token===this._dateToken) mount(picker);
@@ -205,7 +214,8 @@ class EnergyPowerGraphCard extends HTMLElement {
     const end=Number.isFinite(selectedEnd) && selectedEnd>start ? selectedEnd+1 : Number(localDayStart(today+36*3600000,this._tz()));
     if (!Number.isFinite(start) || end<=start) return;
     const key=`${start}:${end}`;
-    if (key===this._range?.key) return;
+    this._calendarRange={start,end,key};
+    if (this._rangeMode === "rolling" || key===this._range?.key) return;
     this._range={start,end,key};
     this._generation++;
     this._loading=false;
@@ -214,18 +224,52 @@ class EnergyPowerGraphCard extends HTMLElement {
   }
 
   _toolbar() {
-    return `<div class="history-toolbar"><span>${this._data?.energy ? `Energy · ${this._data.period} buckets · kWh` : "Power · W / kW"}</span><label>View <select aria-label="History view"><option value="auto">Auto</option><option value="power">Power</option><option value="energy">Energy</option></select></label></div>`;
+    return `<div class="history-toolbar"><div class="range-controls"><button type="button" aria-label="Now">Now</button><label>Range <select aria-label="History range">${this._config.date_picker ? '<option value="calendar">Calendar</option>' : '<option value="calendar">Today</option>'}<option value="rolling">Last N hours</option></select></label>${this._rangeMode === "rolling" ? `<label>Hours <input aria-label="Last hours" type="number" min="1" max="744" step="1" value="${this._rollingHours}"></label>` : ""}</div><div class="view-controls"><label>View <select aria-label="History view"><option value="auto">Auto</option><option value="power">Power</option><option value="energy">Energy</option></select></label><label>Energy buckets <select aria-label="Energy bucket size"><option value="auto">Auto</option><option value="hour">Hourly</option><option value="day">Daily</option><option value="week">Weekly</option><option value="month">Monthly</option></select></label></div></div><div class="history-caption">${this._data?.energy ? `Energy · ${this._data.period} buckets · kWh` : "Power · W / kW"}</div>`;
+  }
+
+  _goNow() {
+    const start=Number(localDayStart(Date.now(),this._tz()));
+    const end=Number(localDayStart(start+36*3600000,this._tz()));
+    this._rangeMode="calendar";
+    this._mode="power";
+    this._bucketMode="auto";
+    this._range=this._calendarRange={start,end,key:`${start}:${end}`};
+    const key=this._config.collection_key || "energy_better_graph";
+    const collection=this._dateCollection || this._hass.connection?.[`_${key}`];
+    collection?.setPeriod?.(new Date(start),new Date(end-1));
+    collection?.refresh?.()?.catch?.(()=>{});
+    this._generation++;this._loading=false;this._load();
   }
 
   _wireToolbar() {
-    const input=this.shadowRoot.querySelector('[aria-label="History view"]');
-    if (!input) return;
-    input.value=this._mode;
-    input.addEventListener("change",()=>{
-      this._mode=input.value;
-      this._generation++;
-      this._loading=false;
-      this._load();
+    const root=this.shadowRoot;
+    root.querySelector('[aria-label="Now"]')?.addEventListener("click",()=>this._goNow());
+    const reload=()=>{this._generation++;this._loading=false;this._load();};
+    const view=root.querySelector('[aria-label="History view"]');
+    if (!view) return;
+    view.value=this._mode;
+    view.addEventListener("change",()=>{this._mode=view.value;reload();});
+    const bucket=root.querySelector('[aria-label="Energy bucket size"]');
+    bucket.value=this._bucketMode;
+    bucket.addEventListener("change",()=>{
+      this._bucketMode=bucket.value;
+      if (bucket.value !== "auto") this._mode="energy";
+      reload();
+    });
+    const range=root.querySelector('[aria-label="History range"]');
+    range.value=this._rangeMode;
+    range.addEventListener("change",()=>{
+      this._rangeMode=range.value;
+      this._range=this._rangeMode === "calendar" ? this._calendarRange : null;
+      if (this._rangeMode === "calendar" && !this._config.date_picker) {this._goNow();return;}
+      this._calendarHost.hidden=this._rangeMode === "rolling" || !this._config.date_picker;
+      if (this._rangeMode === "calendar" && !this._range) {this._message("Loading selected calendar range…");return;}
+      reload();
+    });
+    const hours=root.querySelector('[aria-label="Last hours"]');
+    hours?.addEventListener("change",()=>{
+      if (!hours.checkValidity()) {hours.reportValidity();return;}
+      this._rollingHours=Number(hours.value);reload();
     });
   }
 
@@ -233,8 +277,9 @@ class EnergyPowerGraphCard extends HTMLElement {
     const nodes=energyConnections(prefs);
     if (!nodes.length) throw new Error("Select energy counters for your sources in Energy dashboard settings.");
     const buckets=energyBuckets(range.start,range.end,period,this._tz());
+    if (buckets.length>2000) throw new Error("Too many energy buckets. Choose a larger bucket size or a shorter range.");
     const ids=[...new Set(nodes.flatMap(n=>n.energyIds))];
-    const stats=await this._hass.callWS({type:"recorder/statistics_during_period", start_time:new Date(range.start).toISOString(), end_time:new Date(Math.min(range.end,Date.now())).toISOString(), statistic_ids:ids, period, types:["change"], units:{energy:"kWh"}});
+    const stats=await this._hass.callWS({type:"recorder/statistics_during_period", start_time:new Date(range.start).toISOString(), end_time:new Date(Math.min(range.end,Date.now())).toISOString(), statistic_ids:ids, period:period === "week" ? "day" : period, types:["change"], units:{energy:"kWh"}});
     if (generation!==this._generation) return;
     const raw=Object.fromEntries(ids.map(id=>[id,bucketValues(stats?.[id],buckets)]));
     const counts={};
@@ -333,11 +378,11 @@ class EnergyPowerGraphCard extends HTMLElement {
     try {
       const prefs = await this._hass.callWS({ type: "energy/get_prefs" });
       if (generation !== this._generation) return;
-      const hours = Math.min(744, Math.max(1, Number(this._config.hours) || 24));
-      const range=this._range || {start:Date.now()-hours*3600000,end:Date.now()};
+      const hours = this._rangeMode === "rolling" ? this._rollingHours : Math.min(744,Math.max(1,Number(this._config.hours)||24));
+      const range=this._rangeMode === "rolling" ? {start:Date.now()-hours*3600000,end:Date.now()} : this._range || {start:Date.now()-hours*3600000,end:Date.now()};
       const chosen=historyMode(range.start,range.end,this._mode);
       if (chosen.mode==="energy") {
-        await this._loadEnergy(prefs,range,chosen.period,generation);
+        await this._loadEnergy(prefs,range,this._bucketMode === "auto" ? chosen.period : this._bucketMode,generation);
         if (generation===this._generation) this._loading=false;
         return;
       }
@@ -554,8 +599,12 @@ class EnergyPowerGraphCard extends HTMLElement {
       .tip .t{color:var(--secondary-text-color);margin-bottom:4px}
       .tip .r{display:flex;align-items:center;gap:6px;justify-content:space-between;white-space:nowrap}
       .tip .r b{font-weight:500;margin-left:12px}
-      .history-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--secondary-text-color);padding-bottom:10px}
-      select{font:inherit;color:var(--primary-text-color);background:var(--card-background-color);padding:6px;border:1px solid var(--divider-color);border-radius:6px}
+      .history-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--secondary-text-color);padding-bottom:10px}
+      .range-controls,.view-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+      .history-caption{font-size:12px;color:var(--secondary-text-color);margin:0 0 8px}
+      .history-toolbar label{display:flex;gap:5px;align-items:center}
+      input[aria-label="Last hours"]{width:64px;box-sizing:border-box}
+      select,input,button{font:inherit;color:var(--primary-text-color);background:var(--card-background-color);padding:6px;border:1px solid var(--divider-color);border-radius:6px}
       .history-note{font-size:11px;color:var(--secondary-text-color);margin-top:10px}
       .msg{padding:8px 0;color:var(--secondary-text-color)}
     </style>`;
@@ -694,13 +743,16 @@ class EnergyPowerGraphCard extends HTMLElement {
 
     // Labels use HA's timezone; positions use elapsed time across DST boundaries.
     let xTicks = "";
-    const tickCount=Math.min(7,n);
+    // Space labels over the full selected domain, including today's future hours.
+    // Sampling only the recorded portion previously crowded every tick before "now".
+    const shortRange=tEnd-t0<=49*3600000;
+    const tickCount=5;
     for (let j=0;j<tickCount;j++) {
-      const i=Math.round(j*Math.max(0,n-1)/Math.max(1,tickCount-1));
-      const px=x(i).toFixed(1);
-      const options=energy ? (this._data.period==="month" ? {month:"short",year:"2-digit"} : this._data.period==="day" ? {day:"numeric",month:"short"} : {hour:"2-digit",minute:"2-digit"}) : {day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"};
-      const label=new Intl.DateTimeFormat(undefined,{timeZone:this._tz(),...options}).format(times[i]);
-      xTicks+=`<text class="tick" x="${px}" y="${H-8}" text-anchor="middle">${esc(label)}</text>`;
+      const time=t0+(tEnd-t0)*j/(tickCount-1);
+      const px=tx(time).toFixed(1);
+      const options=shortRange ? {hour:"2-digit",minute:"2-digit",hourCycle:"h23"} : this._data.period==="month" ? {month:"short",year:"2-digit"} : {day:"numeric",month:"short"};
+      const label=new Intl.DateTimeFormat(undefined,{timeZone:this._tz(),...options}).format(time);
+      xTicks+=`<text class="tick time-tick" x="${px}" y="${H-8}" text-anchor="${j===0 ? "start" : j===tickCount-1 ? "end" : "middle"}">${esc(label)}</text>`;
     }
 
     const legend = nodes
