@@ -1,6 +1,6 @@
 # Better Energy Cards
 
-Two Home Assistant dashboard cards sharing one HACS download: **live power flow** and **stacked power history**. Solar, grid, batteries, energy totals and battery SoC come from your existing Energy dashboard settings. No HAEO, brand-specific integration, extra helper or hard-coded entity IDs are required by the cards.
+Two Home Assistant dashboard cards sharing one HACS download: **live power flow** and **power and energy history**. Solar, grid, batteries, energy totals and battery SoC come from your existing Energy dashboard settings. No HAEO, brand-specific integration, extra helper or hard-coded entity IDs are required by the cards.
 
 [Releases](https://github.com/homusman/Better-Energy-Cards/releases) · [Report a problem](https://github.com/homusman/Better-Energy-Cards/issues)
 
@@ -92,30 +92,51 @@ free_window:
 
 Windows may cross midnight. Daily totals use Recorder energy changes, so they may lag live power. Lifetime values are the selected meters' totals; they are not reset by this card. The daily boundary follows Home Assistant's timezone, including daylight-saving changes.
 
-## Power graph
+## Power and energy graph
 
-Every source keeps its own layer. Above zero: solar, battery discharge, grid import. Below zero: grid export, battery charge. The dashed home line is the signed sum of all sources. Hover for numerical power values; drag across the plot for estimated kWh over the selected period. Click outside the plot to clear that selection.
+One card now shows power traces for short ranges and energy bars for longer ranges, selected with **Home Assistant's native Energy date picker**: day, week, month, year and custom date ranges. The picker uses HA's own translations, presets and date navigation; its comparison feature is disabled because this card does not plot a previous period. Calendar boundaries follow HA's configured timezone, including daylight saving.
 
 ```yaml
 type: custom:energy-power-graph-card
-title: Power
-hours: 24
-refresh_minutes: 2
+title: Power and energy
+date_picker: true
+render_mode: auto
 show_home: true
 ```
+
+**Auto:** ranges up to two days show sampled power traces; longer ranges up to 62 days show daily energy bars; longer ranges show monthly bars. The **View** control also allows Power or Energy explicitly. Energy on a short range uses hourly bars. Power views are limited to 62 days to bound requests. Today and other incomplete periods include empty future space; unrecorded data is not filled with invented energy.
+
+### Energy accounting
+
+Energy bars read **changes in the Energy dashboard's energy counters**, requested in kWh. They do not integrate net mean power, or estimate solar-to-house/grid-to-battery allocations. Each configured solar source, grid and battery remains separate:
+
+- Above zero: full solar production, grid import, each battery's discharge.
+- Below zero: household consumption, each battery's charge, grid export.
+
+A bucket can contain both import and export, or both battery charge and discharge. Both remain visible. **Home (balance)** is the residual of the configured connections and therefore includes losses and measurement differences; when an explicit home energy source exists, its measured consumption is used instead. Consistent electrical measurement boundaries are essential. These bars describe energy movements, not a sum of distinct household consumption categories; do not add every series together as total consumption.
+
+Missing counters remain unavailable in the hover panel and are omitted from the stack. Negative counter corrections are omitted rather than shown as reverse energy. Partial recorded periods can contain incomplete totals. No helper entities, additional Recorder storage or inverter changes are required. The card reads existing statistics; installing it does not recover missing historical measurements.
+
+### Power traces and existing configurations
+
+Power uses five-minute mean statistics for ranges up to 48 hours and hourly means for longer ranges. It falls back to recorded raw power history when a sensor has no statistics. Selected ranges use explicit start and end bounds. Recorder retention determines how far raw history is available. Missing readings remain gaps. Drag over a power trace for estimated energy and a coverage warning; these estimates differ from the recorded energy-counter bars and are not billing measurements.
+
+Existing YAML containing `hours` retains its rolling window unless `date_picker: true` is added. To upgrade an existing graph to the calendar view, enable **Use Home Assistant date picker** in the editor, or add `date_picker: true`. The `hours` setting is then ignored. Without an explicit `hours` setting, new cards enable the native picker by default.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `title` | None | Optional card title |
-| `hours` | 24 | History window, 1–744 hours (31 days) |
+| `date_picker` | true for new cards | Show the native picker; existing explicit `hours` configurations default to false |
+| `collection_key` | `energy_better_graph` | Shared date selection group; must start with `energy_`. Give graphs different keys for independent ranges. Use the same key as stock Energy cards to synchronize them. |
+| `render_mode` | `auto` | Initial Auto, Power or Energy view; the View control can change this while open |
+| `hours` | 24 | Rolling range, 1–744 hours, when the picker is disabled |
 | `refresh_minutes` | 2 | Data reload interval, 0.25–1440 minutes |
-| `show_home` | true | Show calculated home-load line |
-| `invert_grid` | false | Flip grid power direction |
-| `invert_battery` | false | Flip battery power direction |
+| `show_home` | true | Home-load line in power mode; household consumption in energy mode |
+| `invert_grid` / `invert_battery` | false | Flip power directions only; energy counters keep their configured charge/discharge/import/export meanings |
 
-The graph requests five-minute mean statistics up to 48 hours and hourly means for longer windows. It falls back to raw history where no statistics exist; raw-history fallback is limited to the latest 48 hours to bound query size. Raw readings are resampled, and a selected energy range integrates the resulting sampled power. This is an estimate, not a billing meter. Missing readings remain gaps and the selection panel reports incomplete coverage. Recorder retention and correctly configured power statistics determine how far back data is available.
+The native picker requires the HA frontend card helpers and shared Energy collection. It is implemented against the frontend shipped with Core 2026.10.4. These are frontend interfaces that can change; if the picker cannot load, the card reports an error rather than inventing a date range. The card does not change the stock Energy chart. No live installation has been modified or tested automatically.
 
-The cards refresh while attached to a dashboard. Polling and graph document listeners are cleaned up when removed, including page switches. They also re-read on relevant Home Assistant state updates, subject to refresh settings.
+The cards refresh while attached to a dashboard. Timers and collection subscriptions are removed on page changes, and stale responses cannot replace a newly selected range.
 
 ## Troubleshooting
 
@@ -129,7 +150,7 @@ The cards refresh while attached to a dashboard. Polling and graph document list
 
 ## Manual installation and rollback
 
-Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.1.0` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
+Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.2.0` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
 
 To roll back, select an earlier release in HACS and fully reload the frontend. To return to your old manual files, remove the HACS resource and restore the original resource entries, then reload. No backend entities, inverter settings, services or Recorder data are modified by installation or removal.
 

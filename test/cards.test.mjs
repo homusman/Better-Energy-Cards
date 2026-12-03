@@ -21,7 +21,7 @@ function setup(t) {
 }
 function card(w, kind, config = {}, hass = mockHass()) {
   const el = w.document.createElement(`energy-power-${kind}-card`);
-  el.setConfig({ type: `custom:energy-power-${kind}-card`, ...config });
+  el.setConfig({ type: `custom:energy-power-${kind}-card`, ...(kind === "graph" ? { date_picker:false } : {}), ...config });
   el.hass = hass;
   w.document.body.append(el);
   return el;
@@ -187,4 +187,69 @@ test("a config change cannot be overwritten by an older pending Energy response"
 test("missing one side of a split grid measurement is not a valid net reading", t => {
   const w = setup(t), el = card(w, "flow");
   assert.equal(el._value({kind:"grid",terms:[{id:"sensor.grid_power",sign:1},{id:"sensor.missing",sign:-1}]}), null);
+});
+
+
+test("energy history plots gross solar and both battery directions without attribution", async t=>{
+ const w=setup(t), prefs=preferences();
+ prefs.energy_sources.push({...prefs.energy_sources[2],name:"Second battery"});
+ const hass=mockHass(prefs);
+ const graph=card(w,"graph",{hours:168,render_mode:"energy"},hass); await flush();
+ assert.equal(graph._data.energy,true);
+ assert.equal(graph._data.nodes.filter(n=>n.kind==="battery").length,4);
+ assert.equal(graph._data.nodes.find(n=>n.kind==="solar").v[0],0.25);
+ assert.equal(graph._data.nodes.find(n=>n.direction==="charge").v[0],-0.25);
+ assert.equal(graph._data.nodes.find(n=>n.direction==="discharge").v[0],0.25);
+ assert.ok(graph.shadowRoot.querySelector(".energy-bar"));
+ assert.match(graph.shadowRoot.textContent,/Home \(balance\)/);
+ assert.equal(graph._energyOutsideHandler,null);
+ const request=hass.requests.find(r=>r.units?.energy==="kWh");
+ assert.equal(request.period,"day"); assert.deepEqual([...request.types],["change"]);
+ assert.ok(request.end_time);
+});
+
+test("stock picker shares a collection, responds before statistics finish and unsubscribes",async t=>{
+ const w=setup(t), hass=mockHass(); let callback,unsubscribed=0;
+ const start=new w.Date("2026-11-01T13:00:00Z"),end=new w.Date("2026-11-08T12:59:59.999Z");
+ const collection={start,end,subscribe(fn){callback=fn;return ()=>unsubscribed++;}};
+ hass.connection={};
+ w.customElements.define("test-native-picker",class extends w.HTMLElement { connectedCallback(){hass.connection._energy_test=collection;} });
+ w.loadCardHelpers=async()=>({createCardElement(config){assert.equal(config.type,"energy-date-selection");assert.equal(config.disable_compare,true);return w.document.createElement("test-native-picker");}});
+ const graph=card(w,"graph",{date_picker:true,collection_key:"energy_test"},hass);await flush();
+ assert.equal(graph._range.start,+start);assert.equal(graph._range.end,+end+1);
+ assert.equal(graph._data.energy,true);
+ const picker=graph._dateCard;
+ collection.end=new w.Date("2026-11-02T12:59:59.999Z");callback({});await flush();
+ assert.equal(graph._data.energy,undefined);
+ assert.equal(graph._dateCard,picker);
+ const req=hass.requests.filter(r=>r.types?.includes("mean")).at(-1);
+ assert.equal(req.end_time,"2026-11-02T13:00:00.000Z");
+ graph.remove();assert.equal(unsubscribed,1);assert.equal(graph._datePoll,null);
+});
+
+test("a slow response from an old range cannot replace the new selected range",async t=>{
+ const w=setup(t);let release;
+ const hass=mockHass(preferences(),{"recorder/statistics_during_period":message=>message.types.includes("change") ? new Promise(resolve=>release=resolve) : {}});
+ const graph=card(w,"graph",{hours:168},hass);await flush();
+ graph._mode="power";graph._range={start:Date.now()-3600000,end:Date.now()};graph._generation++;graph._loading=false;graph._load();await flush();
+ assert.equal(graph._data.energy,undefined);
+ release({});await flush();assert.equal(graph._data.energy,undefined);
+});
+
+
+test("date picker lazy-load rebuild remains inside the card",async t=>{
+ const w=setup(t), hass=mockHass();hass.connection={};let made=0;
+ w.loadCardHelpers=async()=>({createCardElement(){made++;return w.document.createElement("div");}});
+ const graph=card(w,"graph",{date_picker:true},hass);await flush();
+ const previous=graph._dateCard;
+ previous.dispatchEvent(new w.CustomEvent("ll-rebuild",{bubbles:true,composed:true}));await flush();
+ assert.equal(made,2);assert.notEqual(graph._dateCard,previous);assert.equal(graph._dateCard.parentNode,graph._calendarHost);
+});
+
+test("range errors keep the mode switch usable",async t=>{
+ const w=setup(t),graph=card(w,"graph",{hours:168},mockHass());await flush();
+ graph._mode="power";graph._range={start:Date.now()-365*86400000,end:Date.now()};graph._generation++;graph._load();await flush();
+ assert.match(graph.shadowRoot.textContent,/longer than 62 days/);
+ const select=graph.shadowRoot.querySelector('[aria-label="History view"]');select.value="energy";select.dispatchEvent(new w.Event("change"));await flush();
+ assert.equal(graph._data.energy,true);assert.equal(graph._data.period,"month");
 });

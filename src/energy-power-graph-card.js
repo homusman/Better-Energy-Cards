@@ -1,3 +1,4 @@
+import { historyMode, energyBuckets, energyConnections, bucketValues } from "./energy-history.js";
 import { VERSION, timestampMs, localDayStart, registerCard, validateConfig } from "./helpers.js";
 
 /*
@@ -13,7 +14,9 @@ import { VERSION, timestampMs, localDayStart, registerCard, validateConfig } fro
  * Card config (all optional):
  *   type: custom:energy-power-graph-card
  *   title: Power
- *   hours: 24              # window length (over 48 h uses hourly statistics)
+ *   date_picker: true      # native day/week/month/year/custom range selection
+ *   render_mode: auto      # short ranges: power; longer ranges: energy
+ *   hours: 24              # legacy rolling window when date_picker is false
  *   refresh_minutes: 2     # how often to reload data
  *   show_home: true        # draw the home-load line
  *   invert_grid: false     # flip if grid import plots as export
@@ -50,8 +53,8 @@ const fmtPower = (w) => {
   return a >= 1000 ? `${(w / 1000).toFixed(a >= 10000 ? 1 : 2)} kW` : `${Math.round(w)} W`;
 };
 
-const niceStep = (range) => {
-  const raw = Math.max(range, 100) / 5;
+const niceStep = (range, minimum = 100) => {
+  const raw = Math.max(range, minimum) / 5;
   const mag = Math.pow(10, Math.floor(Math.log10(raw)));
   const norm = raw / mag;
   return (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
@@ -68,6 +71,7 @@ class EnergyPowerGraphCard extends HTMLElement {
 
   setConfig(config) {
     validateConfig(config, true);
+    this._disconnectDates();
     this._generation = (this._generation ?? 0) + 1;
     this._loading = false;
     this._engLoading = false;
@@ -75,11 +79,15 @@ class EnergyPowerGraphCard extends HTMLElement {
       hours: 24,
       refresh_minutes: 2,
       show_home: true,
+      date_picker: config.hours === undefined,
+      render_mode: "auto",
       invert_grid: false,
       invert_battery: false,
       ...config,
     };
     this._data = null;
+    this._range = null;
+    this._mode = this._config.render_mode;
     this._at = 0;
     this._message("Loading…");
     if (this._hass) this.hass = this._hass;
@@ -99,12 +107,14 @@ class EnergyPowerGraphCard extends HTMLElement {
 
   connectedCallback() {
     if (this._data) this._render();
+    this._setupDates();
     clearInterval(this._refreshTimer);
     this._refreshTimer = setInterval(() => { if (this._hass) this.hass = this._hass; }, 15000);
     if (this._hass) this.hass = this._hass;
   }
 
   disconnectedCallback() {
+    this._disconnectDates();
     clearInterval(this._refreshTimer);
     this._refreshTimer = undefined;
     if (this._energyOutsideHandler) {
@@ -118,7 +128,134 @@ class EnergyPowerGraphCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (!hass || !this._config || !this.isConnected) return;
+    if (this._dateCard) this._dateCard.hass = hass;
+    this._setupDates();
+    if (this._config.date_picker && !this._range) return;
     if (!this._loading && Date.now() - this._at > this._config.refresh_minutes * 60000) this._load();
+  }
+
+  // Keep the stock picker mounted while chart content refreshes, so its popup stays open.
+  _setBody(html) {
+    if (!this._calendarHost) {
+      this.shadowRoot.innerHTML = '<div class="calendar"></div><div class="plot-content"></div>';
+      this._calendarHost = this.shadowRoot.querySelector(".calendar");
+    }
+    this.shadowRoot.querySelector(".plot-content").innerHTML = html;
+    this._calendarHost.hidden = !this._config?.date_picker;
+  }
+
+  _disconnectDates() {
+    this._dateToken = (this._dateToken || 0) + 1;
+    clearInterval(this._datePoll);
+    this._datePoll = null;
+    this._dateUnsub?.();
+    this._dateUnsub = null;
+    this._dateCollection = null;
+    this._dateCard?.remove();
+    this._dateCard = null;
+    this._dateStarting = false;
+  }
+
+  async _setupDates() {
+    if (!this.isConnected || !this._hass || !this._config?.date_picker || this._dateStarting || this._dateCard) return;
+    this._dateStarting = true;
+    const token = this._dateToken;
+    try {
+      if (typeof window.loadCardHelpers !== "function") throw new Error("Home Assistant's date picker could not be loaded. Reload the dashboard, or set date_picker: false for rolling power history.");
+      const helpers = await window.loadCardHelpers();
+      if (!this.isConnected || token !== this._dateToken) return;
+      const key = this._config.collection_key || "energy_better_graph";
+      const mount = (previous) => {
+        const picker=helpers.createCardElement({type:"energy-date-selection",collection_key:key,disable_compare:true});
+        picker.hass=this._hass;
+        picker.addEventListener("ll-rebuild",event=>{
+          event.stopPropagation();
+          if (this.isConnected && token===this._dateToken) mount(picker);
+        });
+        picker.addEventListener("ll-upgrade",()=>{picker.hass=this._hass;});
+        this._dateCard=picker;
+        if (previous?.parentNode) previous.replaceWith(picker); else this._calendarHost.append(picker);
+      };
+      mount();
+      const read = () => {
+        const collection=this._hass.connection?.[`_${key}`];
+        if (!collection) return;
+        if (collection !== this._dateCollection) {
+          this._dateUnsub?.();
+          this._dateCollection=collection;
+          this._dateUnsub=collection.subscribe?.(() => this._readDateRange(collection));
+        }
+        this._readDateRange(collection);
+      };
+      read();
+      // Read selection immediately while HA's shared collection fetch is pending.
+      this._datePoll=setInterval(read,500);
+    } catch (error) {
+      if (token === this._dateToken) this._message(error.message);
+    } finally {
+      if (token === this._dateToken) this._dateStarting=false;
+    }
+  }
+
+  _readDateRange(collection) {
+    const start=Number(collection.start || collection.state?.start);
+    const selectedEnd=Number(collection.end || collection.state?.end);
+    // HA's end is inclusive, while our fetch/plot intervals are half open.
+    const today=Number(localDayStart(Date.now(),this._tz()));
+    const end=Number.isFinite(selectedEnd) && selectedEnd>start ? selectedEnd+1 : Number(localDayStart(today+36*3600000,this._tz()));
+    if (!Number.isFinite(start) || end<=start) return;
+    const key=`${start}:${end}`;
+    if (key===this._range?.key) return;
+    this._range={start,end,key};
+    this._generation++;
+    this._loading=false;
+    this._at=0;
+    this._load();
+  }
+
+  _toolbar() {
+    return `<div class="history-toolbar"><span>${this._data?.energy ? `Energy · ${this._data.period} buckets · kWh` : "Power · W / kW"}</span><label>View <select aria-label="History view"><option value="auto">Auto</option><option value="power">Power</option><option value="energy">Energy</option></select></label></div>`;
+  }
+
+  _wireToolbar() {
+    const input=this.shadowRoot.querySelector('[aria-label="History view"]');
+    if (!input) return;
+    input.value=this._mode;
+    input.addEventListener("change",()=>{
+      this._mode=input.value;
+      this._generation++;
+      this._loading=false;
+      this._load();
+    });
+  }
+
+  async _loadEnergy(prefs, range, period, generation) {
+    const nodes=energyConnections(prefs);
+    if (!nodes.length) throw new Error("Select energy counters for your sources in Energy dashboard settings.");
+    const buckets=energyBuckets(range.start,range.end,period,this._tz());
+    const ids=[...new Set(nodes.flatMap(n=>n.energyIds))];
+    const stats=await this._hass.callWS({type:"recorder/statistics_during_period", start_time:new Date(range.start).toISOString(), end_time:new Date(Math.min(range.end,Date.now())).toISOString(), statistic_ids:ids, period, types:["change"], units:{energy:"kWh"}});
+    if (generation!==this._generation) return;
+    const raw=Object.fromEntries(ids.map(id=>[id,bucketValues(stats?.[id],buckets)]));
+    const counts={};
+    for (const node of nodes) {
+      const index=counts[node.kind] ??= new Map();
+      if (!index.has(node.sourceIndex)) index.set(node.sourceIndex,index.size);
+      node.idx=index.get(node.sourceIndex);
+      node.label=`${node.label} ${node.direction}`;
+      node.v=Float64Array.from(buckets,(_,i)=>node.energyIds.every(id=>Number.isFinite(raw[id][i])) ? node.sign*node.energyIds.reduce((sum,id)=>sum+raw[id][i],0) : NaN);
+      const base=node.kind==="solar" ? BASE.solar : node.kind==="grid" ? (node.sign>0 ? BASE.gridIn : BASE.gridOut) : node.kind==="home" ? ["--primary-text-color","#777"] : (node.sign>0 ? BASE.battOut : BASE.battIn);
+      node.posColor=node.negColor=shade(cssVar(base),node.idx);
+    }
+    if (this._config.show_home && !nodes.some(n=>n.kind==="home")) {
+      const v=Float64Array.from(buckets,(_,i)=>nodes.every(n=>Number.isFinite(n.v[i])) ? -nodes.reduce((sum,n)=>sum+n.v[i],0) : NaN);
+      nodes.push({kind:"home",label:"Home (balance)",v,posColor:"var(--primary-text-color)",negColor:"var(--primary-text-color)"});
+    }
+    const seen={};
+    for (const node of nodes) {const name=node.label; seen[name]=(seen[name]||0)+1; if (seen[name]>1) node.label=`${name} ${seen[name]}`;}
+    this._data={times:buckets.map(b=>b.start),nodes,t0:range.start,tEnd:range.end,buckets,energy:true,period};
+    this._at=Date.now();
+    this._render();
   }
 
   // ---------- Energy settings -> nodes ----------
@@ -196,16 +333,24 @@ class EnergyPowerGraphCard extends HTMLElement {
     try {
       const prefs = await this._hass.callWS({ type: "energy/get_prefs" });
       if (generation !== this._generation) return;
+      const hours = Math.min(744, Math.max(1, Number(this._config.hours) || 24));
+      const range=this._range || {start:Date.now()-hours*3600000,end:Date.now()};
+      const chosen=historyMode(range.start,range.end,this._mode);
+      if (chosen.mode==="energy") {
+        await this._loadEnergy(prefs,range,chosen.period,generation);
+        if (generation===this._generation) this._loading=false;
+        return;
+      }
+      if (range.end-range.start > 62*86400000) throw new Error("Select Energy or Auto for ranges longer than 62 days.");
       const nodes = this._derive(prefs);
       if (!nodes.length) throw new Error("No solar, grid or battery sources in the Energy settings.");
       if (!nodes.some(node => node.terms.length)) throw new Error("Select power sensors for your sources in Energy dashboard settings.");
 
-      const hours = Math.min(744, Math.max(1, Number(this._config.hours) || 24));
-      const period = hours > 48 ? "hour" : "5minute";
+      const period = (range.end-range.start)>48*3600000 ? "hour" : "5minute";
       const bucket = period === "hour" ? 3600000 : 300000;
-      const now = Date.now();
-      const t0 = Math.floor((now - hours * 3600000) / bucket) * bucket;
-      const n = Math.floor((now - t0) / bucket) + 1;
+      const now = Math.min(range.end,Date.now());
+      const t0 = Math.floor(range.start / bucket) * bucket;
+      const n = Math.max(1,Math.ceil((now-t0)/bucket));
       const times = Array.from({ length: n }, (_, i) => t0 + i * bucket);
 
       const ids = [...new Set(nodes.flatMap((x) => x.terms.map((t) => t.id)))];
@@ -259,7 +404,7 @@ class EnergyPowerGraphCard extends HTMLElement {
           nd.label = `${nd.label} ${seen[nd.label]}`;
         }
       }
-      this._data = { times, nodes, t0 };
+      this._data = { times, nodes, t0, tEnd:range.end };
       this._at = Date.now();
       this._render();
     } catch (e) {
@@ -283,6 +428,7 @@ class EnergyPowerGraphCard extends HTMLElement {
           type: "recorder/statistics_during_period",
           start_time: new Date(t0).toISOString(),
           statistic_ids: ids,
+          end_time:new Date(t0+n*bucket).toISOString(),
           period,
           types: ["mean"],
         })) || {};
@@ -300,7 +446,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       for (const r of rows) {
         const s = timestampMs(r.start);
         const i = Math.round((s - t0) / bucket);
-        if (i >= 0 && i < n && typeof r.mean === "number") out[id][i] = r.mean * f[id];
+        if (i >= 0 && i < n && Number.isFinite(r.mean)) out[id][i] = r.mean * f[id];
       }
     }
 
@@ -309,8 +455,8 @@ class EnergyPowerGraphCard extends HTMLElement {
         const hist =
           (await this._hass.callWS({
             type: "history/history_during_period",
-            start_time: new Date(Math.max(t0, Date.now() - 48 * 3600000)).toISOString(),
-            end_time: new Date().toISOString(),
+            start_time: new Date(t0).toISOString(),
+            end_time: new Date(Math.min(Date.now(),t0+n*bucket)).toISOString(),
             entity_ids: missing,
             include_start_time_state: true,
             significant_changes_only: false,
@@ -321,7 +467,7 @@ class EnergyPowerGraphCard extends HTMLElement {
           const pts = (hist[id] || [])
             .map((r) => ({
               t: timestampMs(r.lu ?? r.last_updated),
-              v: parseFloat(r.s ?? r.state),
+              v: Number.isFinite(parseFloat(r.s ?? r.state)) ? parseFloat(r.s ?? r.state) : NaN,
             }))
             .filter((p) => !Number.isNaN(p.t))
             .sort((a, b) => a.t - b.t);
@@ -408,17 +554,21 @@ class EnergyPowerGraphCard extends HTMLElement {
       .tip .t{color:var(--secondary-text-color);margin-bottom:4px}
       .tip .r{display:flex;align-items:center;gap:6px;justify-content:space-between;white-space:nowrap}
       .tip .r b{font-weight:500;margin-left:12px}
+      .history-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--secondary-text-color);padding-bottom:10px}
+      select{font:inherit;color:var(--primary-text-color);background:var(--card-background-color);padding:6px;border:1px solid var(--divider-color);border-radius:6px}
+      .history-note{font-size:11px;color:var(--secondary-text-color);margin-top:10px}
       .msg{padding:8px 0;color:var(--secondary-text-color)}
     </style>`;
   }
 
   _message(text) {
-    this.shadowRoot.innerHTML = `${this._style()}<ha-card><div class="msg">${esc(text)}</div></ha-card>`;
+    this._setBody(`${this._style()}<ha-card>${this._config ? this._toolbar() : ""}<div class="msg">${esc(text)}</div></ha-card>`);
+    this._wireToolbar();
   }
 
   _render() {
     const cfg = this._config;
-    const { times, nodes, t0 } = this._data;
+    const { times, nodes, t0, energy=false, buckets } = this._data;
     const n = times.length;
 
     // stack layers
@@ -439,7 +589,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       }
     }
     let runN = new Float64Array(n);
-    for (const k of ORDER_NEG) {
+    for (const k of (energy ? ["home", "battery", "grid"] : ORDER_NEG)) {
       for (const nd of nodes.filter((x) => x.kind === k)) {
         const hi = new Float64Array(n);
         let any = false;
@@ -472,10 +622,10 @@ class EnergyPowerGraphCard extends HTMLElement {
     for (let i = 0; i < n; i++) {
       if (runP[i] > maxPos) maxPos = runP[i];
       if (-runN[i] > maxNeg) maxNeg = -runN[i];
-      if (cfg.show_home && homeV[i] > maxPos) maxPos = homeV[i];
+      if (!energy && cfg.show_home && homeV[i] > maxPos) maxPos = homeV[i];
     }
 
-    const step = niceStep(maxPos + maxNeg);
+    const step = niceStep(maxPos + maxNeg,energy ? 0.1 : 100);
     let yMax = Math.ceil(maxPos / step) * step;
     const yMin = -Math.ceil(maxNeg / step) * step;
     if (yMax - yMin <= 0) yMax = step * 5;
@@ -488,18 +638,34 @@ class EnergyPowerGraphCard extends HTMLElement {
     const B = 26;
     const pw = W - L - Rm;
     const ph = H - T - B;
-    const span = Math.max(1, n - 1);
-    const x = (i) => L + (i * pw) / span;
+    const tEnd=this._data.tEnd ?? times[n-1];
+    const tx=t=>L+(t-t0)/Math.max(1,tEnd-t0)*pw;
+    const x = (i) => tx(energy ? (buckets[i].start+buckets[i].end)/2 : times[i]);
     const y = (v) => T + ((yMax - v) / (yMax - yMin)) * ph;
 
     const area = (lo, hi) => {
-      let d = "";
-      for (let i = 0; i < n; i++) d += `${i ? "L" : "M"}${x(i).toFixed(1)},${y(hi[i]).toFixed(1)}`;
-      for (let i = n - 1; i >= 0; i--) d += `L${x(i).toFixed(1)},${y(lo[i]).toFixed(1)}`;
-      return `${d}Z`;
+      let path="",start=0;
+      const valid=i=>nodes.every(nd=>Number.isFinite(nd.v[i]));
+      while(start<n) {
+        while(start<n && !valid(start)) start++;
+        let end=start;
+        while(end<n && valid(end)) end++;
+        if (end>start) {
+          let d="";
+          for(let i=start;i<end;i++) d+=`${i===start ? "M" : "L"}${x(i).toFixed(1)},${y(hi[i]).toFixed(1)}`;
+          for(let i=end-1;i>=start;i--) d+=`L${x(i).toFixed(1)},${y(lo[i]).toFixed(1)}`;
+          path+=d+"Z";
+        }
+        start=end+1;
+      }
+      return path;
     };
 
-    const areas = [...posL, ...negL].map((l) => `<path class="area" fill="${l.color}" d="${area(l.lo, l.hi)}"></path>`).join("");
+    const areas = [...posL, ...negL].map(l => energy ? buckets.map((b,i)=>{
+      if (!Number.isFinite(l.nd.v[i]) || l.hi[i]===l.lo[i]) return "";
+      const left=tx(b.start),width=tx(b.end)-left;
+      return `<rect class="area energy-bar" fill="${l.color}" x="${(left+width*.1).toFixed(1)}" width="${Math.max(.1,width*.8).toFixed(1)}" y="${Math.min(y(l.lo[i]),y(l.hi[i])).toFixed(1)}" height="${Math.abs(y(l.hi[i])-y(l.lo[i])).toFixed(1)}"></rect>`;
+    }).join("") : `<path class="area" fill="${l.color}" d="${area(l.lo,l.hi)}"></path>`).join("");
 
     // home line (breaks at gaps)
     let hd = "";
@@ -512,10 +678,10 @@ class EnergyPowerGraphCard extends HTMLElement {
       hd += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(homeV[i]).toFixed(1)}`;
       pen = true;
     }
-    const homePath = cfg.show_home && hd ? `<path class="home" d="${hd}"></path>` : "";
+    const homePath = !energy && cfg.show_home && hd ? `<path class="home" d="${hd}"></path>` : "";
 
     // y grid / labels
-    const big = Math.max(yMax, -yMin) >= 1000;
+    const big = !energy && Math.max(yMax, -yMin) >= 1000;
     const div = big ? 1000 : 1;
     let yTicks = "";
     for (let k = Math.ceil(yMin / step - 1e-9); k <= Math.floor(yMax / step + 1e-9); k++) {
@@ -524,46 +690,42 @@ class EnergyPowerGraphCard extends HTMLElement {
       yTicks += `<line class="${v === 0 ? "zero" : "grid"}" x1="${L}" x2="${W - Rm}" y1="${py}" y2="${py}"></line>`;
       yTicks += `<text class="tick" x="${L - 6}" y="${(+py + 4).toFixed(1)}" text-anchor="end">${Number((v / div).toFixed(2))}</text>`;
     }
-    yTicks += `<text class="tick" x="${L - 6}" y="${T - 2}" text-anchor="end">${big ? "kW" : "W"}</text>`;
+    yTicks += `<text class="tick" x="${L - 6}" y="${T - 2}" text-anchor="end">${energy ? "kWh" : big ? "kW" : "W"}</text>`;
 
-    // x ticks
-    const hours = Math.max(1, Number(cfg.hours) || 24);
-    const stepH = [1, 2, 3, 4, 6, 12, 24, 48].find((s) => hours / s <= 8) || 48;
-    const stepMs = stepH * 3600000;
-    const off = this._tzOffset(times[n - 1]);
-    const tEnd = times[n - 1];
+    // Labels use HA's timezone; positions use elapsed time across DST boundaries.
     let xTicks = "";
-    for (let t = Math.ceil((t0 + off) / stepMs) * stepMs - off; t <= tEnd; t += stepMs) {
-      const px = (L + ((t - t0) / Math.max(1, tEnd - t0)) * pw).toFixed(1);
-      const local = t + off;
-      const hh = Math.floor(local / 3600000) % 24;
-      const label = hh === 0 && hours > 24 ? new Date(local).toISOString().slice(5, 10) : `${String(hh).padStart(2, "0")}:00`;
-      xTicks += `<line class="grid" x1="${px}" x2="${px}" y1="${T}" y2="${T + ph}"></line>`;
-      xTicks += `<text class="tick" x="${px}" y="${H - 8}" text-anchor="middle">${label}</text>`;
+    const tickCount=Math.min(7,n);
+    for (let j=0;j<tickCount;j++) {
+      const i=Math.round(j*Math.max(0,n-1)/Math.max(1,tickCount-1));
+      const px=x(i).toFixed(1);
+      const options=energy ? (this._data.period==="month" ? {month:"short",year:"2-digit"} : this._data.period==="day" ? {day:"numeric",month:"short"} : {hour:"2-digit",minute:"2-digit"}) : {day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"};
+      const label=new Intl.DateTimeFormat(undefined,{timeZone:this._tz(),...options}).format(times[i]);
+      xTicks+=`<text class="tick" x="${px}" y="${H-8}" text-anchor="middle">${esc(label)}</text>`;
     }
 
     const legend = nodes
       .map((nd) => {
         const chips =
-          nd.kind === "solar"
+          energy || nd.kind === "solar"
             ? `<i class="chip" style="background:${nd.posColor}"></i>`
             : `<i class="chip" style="background:${nd.posColor}"></i><i class="chip" style="background:${nd.negColor}"></i>`;
         return `<span>${chips}${esc(nd.label)}</span>`;
       })
       .join("");
-    const homeLegend = cfg.show_home ? `<span><i class="chip home"></i>Home</span>` : "";
+    const homeLegend = !energy && cfg.show_home ? `<span><i class="chip home"></i>Home</span>` : "";
 
     const title = cfg.title ? `<div class="hdr">${esc(cfg.title)}</div>` : "";
-    this.shadowRoot.innerHTML = `${this._style()}<ha-card>${title}
+    this._setBody(`${this._style()}<ha-card>${title}${this._toolbar()}
       <div class="wrap">
-        <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Power over time">
+        <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${energy ? "Energy per period" : "Power over time"}">
           ${yTicks}${xTicks}${areas}${homePath}
           <line class="guide" style="display:none" x1="0" x2="0" y1="${T}" y2="${T + ph}"></line>
           <rect class="hit" x="${L}" y="${T}" width="${pw}" height="${ph}" fill="transparent"></rect>
         </svg>
         <div class="tip"></div>
       </div>
-      <div class="legend">${legend}${homeLegend}</div></ha-card>`;
+      <div class="legend">${legend}${homeLegend}</div>${energy ? '<div class="history-note">Recorded energy counters · no source allocation. Home (balance), when shown, includes losses and measurement differences. Missing readings are omitted; hover to check availability.</div>' : ""}</ha-card>`);
+    this._wireToolbar();
 
     // hover
     const svg = this.shadowRoot.querySelector("svg");
@@ -579,7 +741,8 @@ class EnergyPowerGraphCard extends HTMLElement {
     const show = (ev) => {
       const rect = svg.getBoundingClientRect();
       const px = ((ev.clientX - rect.left) / rect.width) * W;
-      const i = Math.max(0, Math.min(n - 1, Math.round(((px - L) / pw) * span)));
+      const cursor=Math.min(tEnd-1,t0+((px-L)/pw)*(tEnd-t0));
+      const i = Math.max(0,Math.min(n-1,energy ? buckets.findIndex(b=>cursor<b.end) : Math.round((cursor-times[0])/Math.max(1,times[1]-times[0] || 300000))));
       const gx = x(i);
       guide.setAttribute("x1", gx);
       guide.setAttribute("x2", gx);
@@ -587,15 +750,15 @@ class EnergyPowerGraphCard extends HTMLElement {
       let rows = nodes
         .map((nd) => {
           const v = nd.v[i];
-          const val = Number.isNaN(v) ? "—" : `${fmtPower(v)}${suffix(nd, v)}`;
+          const val = Number.isNaN(v) ? "Unavailable" : energy ? `${Math.abs(v).toFixed(2)} kWh` : `${fmtPower(v)}${suffix(nd, v)}`;
           const col = !Number.isNaN(v) && v < 0 ? nd.negColor : nd.posColor;
           return `<div class="r"><span><i class="chip" style="background:${col}"></i> ${esc(nd.label)}</span><b>${val}</b></div>`;
         })
         .join("");
-      if (cfg.show_home) {
+      if (!energy && cfg.show_home) {
         rows += `<div class="r"><span><i class="chip home"></i> Home</span><b>${Number.isNaN(homeV[i]) ? "—" : fmtPower(homeV[i])}</b></div>`;
       }
-      tip.innerHTML = `<div class="t">${esc(this._fmtTime(times[i]))}</div>${rows}`;
+      tip.innerHTML = `<div class="t">${esc(this._fmtTime(times[i])+(energy ? " – "+this._fmtTime(buckets[i].end) : ""))}</div>${rows}`;
       tip.style.display = "block";
       const wr = wrap.getBoundingClientRect();
       const cx = (gx / W) * rect.width + (rect.left - wr.left);
@@ -614,7 +777,7 @@ class EnergyPowerGraphCard extends HTMLElement {
 }
 
 registerCard("energy-power-graph-card", EnergyPowerGraphCard, "Better Energy: Power Graph",
-  "Stacked power history with drag-to-select energy estimates from the Energy dashboard." );
+  "Power traces and gross energy bars with the Home Assistant date picker." );
 
 
 
@@ -636,7 +799,12 @@ registerCard("energy-power-graph-card", EnergyPowerGraphCard, "Better Energy: Po
   Card.prototype._render = function (...args) {
     originalRender.apply(this, args);
 
-    if (!this._data || !this.isConnected) return;
+    if (!this._data || !this.isConnected || this._data.energy) {
+      if (this._energyOutsideHandler) document.removeEventListener("pointerdown",this._energyOutsideHandler,true);
+      this._energyOutsideHandler=null;
+      this._energyRange=null;
+      return;
+    }
 
     const root = this.shadowRoot;
     const svg = root.querySelector("svg");
@@ -653,7 +821,8 @@ registerCard("energy-power-graph-card", EnergyPowerGraphCard, "Better Energy: Po
 
     const t0 = times[0];
     const bucket = times[1] - times[0];
-    const tEnd = times[n - 1];
+    const domainEnd=this._data.tEnd ?? times[n-1];
+    const tEnd = Math.min(domainEnd,Date.now());
 
     const L = 48;
     const W = 640;
@@ -778,14 +947,14 @@ registerCard("energy-power-graph-card", EnergyPowerGraphCard, "Better Energy: Po
         (event.clientX - rect.left) *
         W / rect.width;
 
-      return t0 +
+      return Math.min(tEnd,t0 +
         clamp((x - L) / pw, 0, 1) *
-        (tEnd - t0);
+        (domainEnd - t0));
     };
 
     const xAt = (time) =>
       L + (time - t0) /
-      (tEnd - t0) * pw;
+      (domainEnd - t0) * pw;
 
     const formatEnergy = (wh) => {
       const kwh = wh / 1000;

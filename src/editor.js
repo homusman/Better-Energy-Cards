@@ -9,7 +9,10 @@ const FLOW = [
 ];
 const GRAPH = [
   ["title", "Title", "text", "Power"],
-  ["hours", "History window (hours)", "number", 24, 1, 744],
+  ["date_picker", "Use Home Assistant date picker", "checkbox", true],
+  ["collection_key", "Date picker group", "text", "energy_better_graph"],
+  ["render_mode", "History view", "select", "auto", ["auto", "power", "energy"]],
+  ["hours", "Rolling window, when picker is off (hours)", "number", 24, 1, 744],
   ["refresh_minutes", "History refresh (minutes)", "number", 2, 0.25, 1440],
   ["show_home", "Show calculated home load", "checkbox", true],
 ];
@@ -39,7 +42,7 @@ class BetterEnergyCardsEditor extends HTMLElement {
         const option = document.createElement("option"); option.value = value; option.textContent = value; input.append(option);
       }
       else input.type = type;
-      const value = this._config[key] ?? fallback;
+      const value = this._config[key] ?? (key === "date_picker" && this._config.hours !== undefined ? false : fallback);
       if (type === "checkbox") input.checked = value;
       else input.value = String(value);
       if (type === "number") { input.min = min; input.max = max; input.step = key === "soc_decimals" ? "1" : "any"; }

@@ -31,8 +31,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:browser
+      - run: npm run test:browser
+        env:
+          BEC_ENGINE: webkit
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: synthetic-previews
@@ -86,7 +89,7 @@ jobs:
         run: |
           gh release create "v${VERSION}" \
             dist/better-energy-cards.js dist/better-energy-cards.js.sha256 \
-            docs/preview-light.png docs/preview-dark.png \
+            docs/preview-light.png docs/preview-dark.png docs/preview-energy.png \
             --repo "${{ github.repository }}" \
             --title "Better Energy Cards v${VERSION}" \
             --notes-file docs/release-notes.md --latest
