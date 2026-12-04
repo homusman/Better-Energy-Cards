@@ -276,3 +276,26 @@ test("weekly override queries daily counters and last N hours rolls independentl
  assert.ok(Math.abs(graph._data.tEnd-graph._data.t0-6*3600000)<300001);
  assert.equal(graph._rollingHours,6);
 });
+
+
+test("new PV restores pre-data home buckets but a subsequent PV outage stays incomplete",async t=>{
+ const w=setup(t),prefs=preferences(),now=Date.now();
+ const start=Math.floor((now-7*86400000)/3600000)*3600000,first=start+2*86400000;
+ const month=Date.UTC(new Date(first).getUTCFullYear(),new Date(first).getUTCMonth(),1);
+ const hass=mockHass(prefs,{"recorder/statistics_during_period":request=>{
+  if(request.types.includes("sum"))return Object.fromEntries(request.statistic_ids.map(id=>[id,[{start:request.period==="month" ? month : id==="sensor.solar_energy" ? first : start-86400000,end:month+31*86400000,sum:0}]]));
+  const output={};
+  for(const id of request.statistic_ids){
+   output[id]=Array.from({length:7},(_,i)=>({start:start+i*86400000,change:1}));
+   if(id==="sensor.solar_energy")output[id]=output[id].filter((_,i)=>i>=2 && i!==4);
+  }
+  return output;
+ }});
+ const graph=card(w,"graph",{hours:168,render_mode:"energy",energy_bucket:"day"},hass);
+ graph._rangeMode="calendar";graph._range={start,end:start+7*86400000};graph._generation++;graph._loading=false;graph._load();await flush();
+ const solar=graph._data.nodes.find(n=>n.kind==="solar"),home=graph._data.nodes.find(n=>n.kind==="home");
+ assert.equal(solar.v[0],0);assert.equal(solar.assumedZero[0],1);
+ assert.ok(Number.isFinite(home.v[0]));assert.equal(home.assumedZero[0],1);
+ assert.ok(Number.isNaN(solar.v[4]));assert.ok(Number.isNaN(home.v[4]));
+ assert.match(graph.shadowRoot.textContent,/assumed zero before/);
+});

@@ -115,7 +115,9 @@ Energy bars read **changes in the Energy dashboard's energy counters**, requeste
 
 A bucket can contain both import and export, or both battery charge and discharge. Both remain visible. **Home (balance)** is the residual of the configured connections and therefore includes losses and measurement differences; when an explicit home energy source exists, its measured consumption is used instead. Consistent electrical measurement boundaries are essential. These bars describe energy movements, not a sum of distinct household consumption categories; do not add every series together as total consumption.
 
-Missing counters remain unavailable in the hover panel and are omitted from the stack. Negative counter corrections are omitted rather than shown as reverse energy. Partial recorded periods can contain incomplete totals. No helper entities, additional Recorder storage or inverter changes are required. The card reads existing statistics; installing it does not recover missing historical measurements.
+Before each selected statistic's first retained hourly energy statistic, missing complete buckets are assumed zero. The card discovers this boundary from Recorder across the full available history, independently of the selected window; a recorded zero counts as data. Gaps at or after that boundary stay unavailable. A source with no recorded statistics, or whose first-data query fails, stays unavailable rather than being assumed zero. The card labels assumed-zero source values and affected Home (balance) totals in hover details, with a visible note under the graph. This is a display assumption, not a determination of when equipment was installed: if the equipment was producing before its counter was recorded, historical home energy will be understated. Recorder data is not changed. Results are cached per statistic/connection and rechecked periodically.
+
+Other missing counters remain unavailable in the hover panel and are omitted from the stack. Negative counter corrections are omitted rather than shown as reverse energy. Partial recorded periods can contain incomplete totals. No helper entities, additional Recorder storage or inverter changes are required. The card reads existing statistics; installing it does not recover missing historical measurements.
 
 ### Power traces and existing configurations
 
@@ -153,7 +155,7 @@ The cards refresh while attached to a dashboard. Timers and collection subscript
 
 ## Manual installation and rollback
 
-Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.2.1` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
+Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.2.2` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
 
 To roll back, select an earlier release in HACS and fully reload the frontend. To return to your old manual files, remove the HACS resource and restore the original resource entries, then reload. No backend entities, inverter settings, services or Recorder data are modified by installation or removal.
 

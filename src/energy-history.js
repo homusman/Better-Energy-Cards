@@ -73,3 +73,62 @@ export function bucketValues(rows, buckets) {
   }
   return values;
 }
+
+
+const statTime = value => typeof value === "number" ? (Math.abs(value)<1e11 ? value*1000 : value) : Date.parse(value);
+const firstRecorded = rows => (rows || []).filter(row=>Number.isFinite(row.sum) && Number.isFinite(statTime(row.start))).sort((a,b)=>statTime(a.start)-statTime(b.start))[0];
+
+// Discover globally, rather than using the first point in the selected window.
+// A month scan locates the oldest retained month; only that month is read hourly.
+export async function discoverEnergyStarts(hass, ids, cache, now=Date.now()) {
+  const pending=ids.filter(id=>!cache.has(id) || cache.get(id).expires<=now);
+  if (pending.length) {
+    const request=(selected,start,end,period)=>hass.callWS({type:"recorder/statistics_during_period", statistic_ids:selected, start_time:new Date(start).toISOString(), end_time:new Date(end).toISOString(), period, types:["sum"], units:{energy:"kWh"}});
+    try {
+      const months=await request(pending,0,now,"month");
+      const batches=new Map();
+      for (const id of pending) {
+        const first=firstRecorded(months?.[id]);
+        if (!first) {
+          cache.set(id,{first:undefined,expires:now+300000});
+          continue;
+        }
+        const start=statTime(first.start);
+        const end=Number.isFinite(statTime(first.end)) ? statTime(first.end) : energyBuckets(start,start+40*86400000,"month",hass.config?.time_zone)[0].end;
+        const key=`${start}:${end}`;
+        if (!batches.has(key)) batches.set(key,{start,end,ids:[]});
+        batches.get(key).ids.push(id);
+      }
+      await Promise.all([...batches.values()].map(async batch=>{
+        try {
+          const hours=await request(batch.ids,batch.start,Math.min(batch.end,now),"hour");
+          for (const id of batch.ids) {
+            const row=firstRecorded(hours?.[id]);
+            cache.set(id,{first:row ? statTime(row.start) : undefined,expires:now+(row ? 3600000 : 300000)});
+          }
+        } catch {
+          for (const id of batch.ids) cache.set(id,{first:cache.get(id)?.first,expires:now+300000});
+        }
+      }));
+    } catch {
+      // No proven boundary means no assumed zeros. Keep chart loading independent.
+      for (const id of pending) cache.set(id,{first:cache.get(id)?.first,expires:now+300000});
+    }
+  }
+  return Object.fromEntries(ids.map(id=>[id,cache.get(id)?.first]));
+}
+
+export function fillBeforeFirstData(values,buckets,first) {
+  const assumed=new Uint8Array(values.length);
+  if (!Number.isFinite(first)) return assumed;
+  for (let i=0;i<values.length;i++) {
+    if (!Number.isFinite(values[i]) && buckets[i].end<=first) {
+      values[i]=0;
+      assumed[i]=1;
+    } else if (Number.isFinite(values[i]) && buckets[i].start<first && buckets[i].end>first) {
+      // A week/month spanning the first record also assumes zero for its earlier part.
+      assumed[i]=1;
+    }
+  }
+  return assumed;
+}

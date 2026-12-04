@@ -26,6 +26,10 @@ export function mockHass(prefs = preferences(), hooks = {}) {
       if (message.type === "energy/get_prefs") return prefs;
       if (message.type === "recorder/statistics_during_period") {
         const start = Date.parse(message.start_time);
+        if (message.types?.includes("sum")) {
+          const first=Date.parse("2026-01-01T00:00:00Z");
+          return Object.fromEntries(message.statistic_ids.map(id=>[id,start<=first ? [{start:first,end:first+31*86400000,sum:0}] : []]));
+        }
         const step = ({month:30*86400000,day:86400000,hour:3600000})[message.period] || 300000;
         const count = Math.max(1, Math.ceil((Math.min(Date.now(),Date.parse(message.end_time) || Date.now()) - start) / step));
         return Object.fromEntries(message.statistic_ids.map(id => [id, Array.from({ length: count }, (_, i) => ({

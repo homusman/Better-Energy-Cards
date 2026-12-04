@@ -1,4 +1,4 @@
-import { historyMode, energyBuckets, energyConnections, bucketValues } from "./energy-history.js";
+import { historyMode, energyBuckets, energyConnections, bucketValues, discoverEnergyStarts, fillBeforeFirstData } from "./energy-history.js";
 import { VERSION, timestampMs, localDayStart, registerCard, validateConfig } from "./helpers.js";
 
 /*
@@ -281,20 +281,30 @@ class EnergyPowerGraphCard extends HTMLElement {
     const ids=[...new Set(nodes.flatMap(n=>n.energyIds))];
     const stats=await this._hass.callWS({type:"recorder/statistics_during_period", start_time:new Date(range.start).toISOString(), end_time:new Date(Math.min(range.end,Date.now())).toISOString(), statistic_ids:ids, period:period === "week" ? "day" : period, types:["change"], units:{energy:"kWh"}});
     if (generation!==this._generation) return;
+    const connection=this._hass.connection || this._hass.callWS;
+    if (connection!==this._energyStartConnection) {
+      this._energyStartConnection=connection;
+      this._energyStartCache=new Map();
+    }
+    const starts=await discoverEnergyStarts(this._hass,ids,this._energyStartCache);
+    if (generation!==this._generation) return;
     const raw=Object.fromEntries(ids.map(id=>[id,bucketValues(stats?.[id],buckets)]));
+    const assumed=Object.fromEntries(ids.map(id=>[id,fillBeforeFirstData(raw[id],buckets,starts[id])]));
     const counts={};
     for (const node of nodes) {
       const index=counts[node.kind] ??= new Map();
       if (!index.has(node.sourceIndex)) index.set(node.sourceIndex,index.size);
       node.idx=index.get(node.sourceIndex);
       node.label=`${node.label} ${node.direction}`;
+      node.assumedZero=Uint8Array.from(buckets,(_,i)=>node.energyIds.some(id=>assumed[id][i]) ? 1 : 0);
       node.v=Float64Array.from(buckets,(_,i)=>node.energyIds.every(id=>Number.isFinite(raw[id][i])) ? node.sign*node.energyIds.reduce((sum,id)=>sum+raw[id][i],0) : NaN);
       const base=node.kind==="solar" ? BASE.solar : node.kind==="grid" ? (node.sign>0 ? BASE.gridIn : BASE.gridOut) : node.kind==="home" ? ["--primary-text-color","#777"] : (node.sign>0 ? BASE.battOut : BASE.battIn);
       node.posColor=node.negColor=shade(cssVar(base),node.idx);
     }
     if (this._config.show_home && !nodes.some(n=>n.kind==="home")) {
       const v=Float64Array.from(buckets,(_,i)=>nodes.every(n=>Number.isFinite(n.v[i])) ? -nodes.reduce((sum,n)=>sum+n.v[i],0) : NaN);
-      nodes.push({kind:"home",label:"Home (balance)",v,posColor:"var(--primary-text-color)",negColor:"var(--primary-text-color)"});
+      const assumedZero=Uint8Array.from(buckets,(_,i)=>nodes.some(node=>node.assumedZero?.[i]) ? 1 : 0);
+      nodes.push({kind:"home",label:"Home (balance)",v,assumedZero,posColor:"var(--primary-text-color)",negColor:"var(--primary-text-color)"});
     }
     const seen={};
     for (const node of nodes) {const name=node.label; seen[name]=(seen[name]||0)+1; if (seen[name]>1) node.label=`${name} ${seen[name]}`;}
@@ -776,7 +786,7 @@ class EnergyPowerGraphCard extends HTMLElement {
         </svg>
         <div class="tip"></div>
       </div>
-      <div class="legend">${legend}${homeLegend}</div>${energy ? '<div class="history-note">Recorded energy counters · no source allocation. Home (balance), when shown, includes losses and measurement differences. Missing readings are omitted; hover to check availability.</div>' : ""}</ha-card>`);
+      <div class="legend">${legend}${homeLegend}</div>${energy && nodes.some(nd=>nd.assumedZero?.some(Boolean)) ? '<div class="history-note assumed-zero-note">Earlier source gaps are assumed zero before that statistic’s first recorded data. Home totals include this assumption.</div>' : ""}${energy ? '<div class="history-note">Recorded energy counters · no source allocation. Home (balance), when shown, includes losses and measurement differences. Missing readings after first data remain unavailable; hover to check availability.</div>' : ""}</ha-card>`);
     this._wireToolbar();
 
     // hover
@@ -802,7 +812,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       let rows = nodes
         .map((nd) => {
           const v = nd.v[i];
-          const val = Number.isNaN(v) ? "Unavailable" : energy ? `${Math.abs(v).toFixed(2)} kWh` : `${fmtPower(v)}${suffix(nd, v)}`;
+          const val = Number.isNaN(v) ? "Unavailable" : energy ? `${Math.abs(v).toFixed(2)} kWh${nd.assumedZero?.[i] ? " (includes assumed zero)" : ""}` : `${fmtPower(v)}${suffix(nd, v)}`;
           const col = !Number.isNaN(v) && v < 0 ? nd.negColor : nd.posColor;
           return `<div class="r"><span><i class="chip" style="background:${col}"></i> ${esc(nd.label)}</span><b>${val}</b></div>`;
         })
