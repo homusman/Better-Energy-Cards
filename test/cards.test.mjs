@@ -264,7 +264,7 @@ test("Now resets rolling/monthly energy to today's complete power domain and spr
  assert.ok(end-start>=23*3600000 && end-start<=25*3600000);
  const ticks=[...graph.shadowRoot.querySelectorAll('.time-tick')];
  assert.equal(ticks.length,5);
- assert.equal(ticks[0].getAttribute('x'),'48.0');assert.equal(ticks[4].getAttribute('x'),'628.0');
+ assert.equal(ticks[0].getAttribute('x'),'48.0');assert.equal(ticks[4].getAttribute('x'),(640-graph._plotRight).toFixed(1));
  assert.ok(ticks.every(tick=>!/[A-Za-z]/.test(tick.textContent)));
 });
 
@@ -334,4 +334,45 @@ test("Solis commissioning readings followed by weeks of missing energy restore h
  const pv=graph._data.nodes.find(node=>node.kind==="solar"),home=graph._data.nodes.find(node=>node.kind==="home");
  assert.equal(pv.v[0],1);assert.equal(pv.v[10],0);assert.equal(pv.assumedZero[10],1);assert.ok(Number.isFinite(home.v[10]));
  assert.match(graph.shadowRoot.querySelector('.availability-diagnostics').textContent,/Long gaps in range: 1/);
+});
+
+
+test("energy bars are side by side as magnitudes with stable series slots and zero baselines",async t=>{
+ const w=setup(t),graph=card(w,"graph",{hours:168,render_mode:"energy"});await flush();
+ const bars=[...graph.shadowRoot.querySelectorAll('.energy-bar[data-bucket="0"]')];
+ assert.ok(bars.length>=5);
+ const ordered=bars.toSorted((a,b)=>Number(a.getAttribute('x'))-Number(b.getAttribute('x')));
+ for(let i=1;i<ordered.length;i++)assert.ok(Number(ordered[i-1].getAttribute('x'))+Number(ordered[i-1].getAttribute('width'))<Number(ordered[i].getAttribute('x')));
+ for(const bar of bars){
+  const zero=Number(bar.dataset.zeroY),top=Number(bar.getAttribute('y')),height=Number(bar.getAttribute('height'));
+  assert.ok(Number(bar.dataset.value)>0);
+  assert.ok(Math.abs(top+height-zero)<0.02);
+ }
+ const next=graph.shadowRoot.querySelector('.energy-bar[data-bucket="1"][data-series="0"]');
+ const first=graph.shadowRoot.querySelector('.energy-bar[data-bucket="0"][data-series="0"]');
+ assert.ok(Number(next.getAttribute('x'))>Number(first.getAttribute('x')));
+ assert.equal(next.dataset.series,first.dataset.series);
+});
+
+
+test("power graph derives every battery SoC from Energy settings and keeps the axis at 0–100",async t=>{
+ const w=setup(t),prefs=preferences();prefs.energy_sources.push({...prefs.energy_sources[2],name:"Second battery",stat_soc:"sensor.second_soc"});
+ const hass=mockHass(prefs);hass.states['sensor.second_soc']={state:'80',attributes:{unit_of_measurement:'%',device_class:'battery'}};
+ const base=hass.callWS.bind(hass);hass.callWS=async request=>{const result=await base(request);if(request.types?.includes('mean') && result['sensor.second_soc'])for(const row of result['sensor.second_soc'])row.mean=80;return result;};
+ const graph=card(w,"graph",{hours:2},hass);await flush();
+ const batteries=graph._data.nodes.filter(node=>node.kind==='battery');
+ assert.equal(batteries[0].soc[0],64);assert.equal(batteries[1].soc[0],80);
+ assert.equal(graph.shadowRoot.querySelectorAll('.soc-line').length,2);
+ assert.deepEqual([...graph.shadowRoot.querySelectorAll('.soc-tick')].map(node=>node.textContent),['0','25','50','75','100']);
+ assert.ok(hass.requests.some(request=>request.statistic_ids?.includes('sensor.battery_soc')));
+ assert.match(graph.shadowRoot.textContent,/Second battery SoC/);
+});
+
+test("SoC history gaps do not invalidate power and can be hidden",async t=>{
+ const w=setup(t),hass=mockHass(preferences(),{'recorder/statistics_during_period':request=>Object.fromEntries(request.statistic_ids.map(id=>[id,[{start:Date.parse(request.start_time),mean:id==='sensor.battery_soc' ? -1 : 100}]]))});
+ const graph=card(w,'graph',{hours:1},hass);await flush();
+ assert.ok(Number.isNaN(graph._data.nodes.find(node=>node.kind==='battery').soc[0]));
+ assert.ok(Number.isFinite(graph._data.nodes.find(node=>node.kind==='battery').v[0]));
+ graph.setConfig({type:'custom:energy-power-graph-card',hours:1,show_soc:false});await flush();
+ assert.equal(graph.shadowRoot.querySelector('.soc-tick'),null);assert.equal(graph._plotRight,12);
 });

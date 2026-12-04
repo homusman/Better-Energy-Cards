@@ -108,10 +108,11 @@ show_home: true
 
 ### Energy accounting
 
+Energy bars are grouped **side by side within each time bucket**, with a stable slot per series and each bar starting at zero. All bars show absolute energy magnitudes above zero; labels and colours identify import/export and charge/discharge. Missing or zero readings leave an empty slot; the power view retains its stacked traces. For dense ranges, choose larger energy buckets.
+
 Energy bars read **changes in the Energy dashboard's energy counters**, requested in kWh. They do not integrate net mean power, or estimate solar-to-house/grid-to-battery allocations. Each configured solar source, grid and battery remains separate:
 
-- Above zero: full solar production, grid import, each battery's discharge.
-- Below zero: household consumption, each battery's charge, grid export.
+Separate bars show full solar production, grid import, grid export, household consumption, and each battery's charge and discharge. Signed values are retained internally for household balance calculations.
 
 A bucket can contain both import and export, or both battery charge and discharge. Both remain visible. **Home (balance)** is the residual of the configured connections and therefore includes losses and measurement differences; when an explicit home energy source exists, its measured consumption is used instead. Consistent electrical measurement boundaries are essential. These bars describe energy movements, not a sum of distinct household consumption categories; do not add every series together as total consumption.
 
@@ -129,6 +130,8 @@ Negative counter corrections are omitted rather than shown as reverse energy. Pa
 
 Power uses five-minute mean statistics for ranges up to 48 hours and hourly means for longer ranges. It falls back to recorded raw power history when a sensor has no statistics. Selected ranges use explicit start and end bounds. Recorder retention determines how far raw history is available. Missing readings remain gaps. Drag over a power trace for estimated energy and a coverage warning; these estimates differ from the recorded energy-counter bars and are not billing measurements.
 
+Battery SoC history is read automatically from each battery's `stat_soc` entity in Energy settings and drawn as dashed lines against a fixed right-hand **0-100%** scale. Legend and cursor values identify each battery. Missing readings remain gaps without affecting power calculations. Set `show_soc: false` to hide these lines. SoC sensors need Recorder history or mean statistics.
+
 Existing YAML containing `hours` retains its rolling window unless `date_picker: true` is added. To upgrade an existing graph to the calendar view, enable **Use Home Assistant date picker** in the editor, or add `date_picker: true`. The `hours` setting is then ignored. Without an explicit `hours` setting, new cards enable the native picker by default.
 
 | Option | Default | Meaning |
@@ -144,6 +147,7 @@ Existing YAML containing `hours` retains its rolling window unless `date_picker:
 | `hours` | 24 | Rolling range, 1–744 hours, when the picker is disabled |
 | `refresh_minutes` | 2 | Data reload interval, 0.25–1440 minutes |
 | `show_home` | true | Home-load line in power mode; household consumption in energy mode |
+| `show_soc` | true | Battery SoC history from Energy settings on a separate 0-100% axis in Power view |
 | `invert_grid` / `invert_battery` | false | Flip power directions only; energy counters keep their configured charge/discharge/import/export meanings |
 
 The native picker requires the HA frontend card helpers and shared Energy collection. It is implemented against the frontend shipped with Core 2026.10.4. These are frontend interfaces that can change; if the picker cannot load, the card reports an error rather than inventing a date range. The card does not change the stock Energy chart. No live installation has been modified or tested automatically.
@@ -162,7 +166,7 @@ The cards refresh while attached to a dashboard. Timers and collection subscript
 
 ## Manual installation and rollback
 
-Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.2.3` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
+Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.2.4` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
 
 To roll back, select an earlier release in HACS and fully reload the frontend. To return to your old manual files, remove the HACS resource and restore the original resource entries, then reload. No backend entities, inverter settings, services or Recorder data are modified by installation or removal.
 

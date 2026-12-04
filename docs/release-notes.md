@@ -1,11 +1,9 @@
-# Better Energy Cards — prolonged energy-statistic gaps
+# Better Energy Cards - grouped energy bars and battery SoC
 
-Adds a configurable long-gap rule: missing energy-statistic intervals lasting **at least 24 hours** are assumed zero by default, including gaps after an old period of valid readings. This fixes the case where Solis energy was briefly polled at installation, absent for days/weeks under a reduced polling profile, then restored today. Old measured readings are preserved. Shorter gaps remain unavailable and calculated home energy remains incomplete.
+Energy bars now sit **side by side within each time bucket**. All bars show absolute magnitudes above zero; labels and colours retain import/export and charge/discharge meaning. Each series keeps its own slot, including when readings are missing or zero. Signed energy remains unchanged internally for household balance calculations.
 
-The rule uses recorded availability of the **selected energy statistic**, not its associated power sensor. It includes context outside the selected range so a short view inside a long outage is classified consistently. Long ranges use conservative daily availability intervals. Data before a statistic's first record still follows the previous pre-first-data rule. Completely unknown statistics and failed availability lookups are not blindly zero-filled.
+**Power view now includes battery SoC history**, automatically using each battery's SoC entity selected in Home Assistant's Energy settings. Dashed lines use a separate fixed 0-100% scale, with battery names and cursor values. Missing SoC remains a gap without invalidating power. Enabled by default; disable Show battery SoC in power history in the visual editor or set `show_soc: false`.
 
-Set `assume_zero_gap_hours` through YAML or the visual editor; `0` disables only the long-gap rule. This is a display assumption, not proof of intentional removal. A genuine prolonged fault while energy was flowing can understate historical home totals. No Recorder data is changed or reconstructed.
+Power traces remain stacked. Date selection, energy bucket sizes, availability diagnostics and drag-to-select energy estimates are retained.
 
-A folded **Energy data diagnostics** section shows the card version, exact selected energy statistic IDs, first recorded data, policy, gap counts and assumed-bucket counts. Refresh data checks reruns discovery. Hover details and a visible note label assumptions in source/home totals.
-
-Update through HACS and reload the frontend. Tests cover old setup readings, weeks-long gaps, resumption, short outages, zero readings, unknown sources, future buckets, disabled policy and context around short views. Chromium/WebKit browser checks use synthetic data; live HA verification remains necessary.
+Update through HACS and reload the frontend. No additional entity mappings or Recorder changes are required. Automated checks use synthetic data; no live Home Assistant installation was modified.

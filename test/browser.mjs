@@ -59,6 +59,8 @@ try {
   await page.waitForSelector("energy-power-flow-card svg");
   await page.waitForSelector("energy-power-graph-card .hit");
   assert.equal(await page.locator('energy-power-flow-card [data-k="soc"] text').textContent(), "64%");
+  assert.equal(await page.locator("energy-power-graph-card .soc-line").count(),1);
+  assert.equal(await page.locator("energy-power-graph-card .soc-tick").count(),5);
   await mkdir("docs", { recursive: true });
   await page.screenshot({ path: "docs/preview-light.png", fullPage: true });
   await page.evaluate(() => document.body.classList.add("dark"));
@@ -80,6 +82,8 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/?calendar`);
   await page.waitForSelector("energy-power-graph-card .energy-bar");
   assert.equal(await page.evaluate(()=>document.querySelector('energy-power-graph-card')._data.period),"day");
+  assert.equal(await page.locator("energy-power-graph-card .soc-line").count(),0);
+  assert.ok(await page.locator("energy-power-graph-card .energy-bar").evaluateAll(bars=>bars.every(bar=>Number(bar.dataset.value)>0)));
   await page.screenshot({path:"docs/preview-energy.png",fullPage:true});
   await page.evaluate(()=>window.setHistoryDays(365));
   await page.waitForFunction(()=>document.querySelector('energy-power-graph-card')._data?.period==='month');

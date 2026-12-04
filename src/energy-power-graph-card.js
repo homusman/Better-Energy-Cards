@@ -79,6 +79,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       hours: 24,
       refresh_minutes: 2,
       show_home: true,
+      show_soc: true,
       date_picker: config.hours === undefined,
       render_mode: "auto",
       assume_zero_gap_hours: 24,
@@ -333,7 +334,7 @@ class EnergyPowerGraphCard extends HTMLElement {
     const out = [];
     for (const src of prefs.energy_sources || []) {
       if (!["solar", "battery", "grid"].includes(src.type)) continue;
-      out.push({ kind: src.type, name: src.name, terms: this._terms(src) });
+      out.push({ kind: src.type, name: src.name, terms: this._terms(src), socId:src.type === "battery" && typeof src.stat_soc === "string" ? src.stat_soc : undefined });
     }
     return out;
   }
@@ -422,7 +423,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       const n = Math.max(1,Math.ceil((now-t0)/bucket));
       const times = Array.from({ length: n }, (_, i) => t0 + i * bucket);
 
-      const ids = [...new Set(nodes.flatMap((x) => x.terms.map((t) => t.id)))];
+      const ids = [...new Set(nodes.flatMap(node => [...node.terms.map(term=>term.id),...(this._config.show_soc && node.socId ? [node.socId] : [])]))];
       const raw = await this._fetch(ids, t0, n, period, bucket);
       if (generation !== this._generation) return;
 
@@ -451,6 +452,7 @@ class EnergyPowerGraphCard extends HTMLElement {
           }
         }
         nd.v = v;
+        if (this._config.show_soc && nd.socId) nd.soc=Float64Array.from(raw[nd.socId] || new Float64Array(n).fill(NaN),value=>Number.isFinite(value) && value>=0 && value<=100 ? value : NaN);
         nd.idx = counts[nd.kind] = (counts[nd.kind] ?? -1) + 1;
         nd.label = this._label(nd);
         labels[nd.label] = (labels[nd.label] || 0) + 1;
@@ -611,6 +613,8 @@ class EnergyPowerGraphCard extends HTMLElement {
       .zero{stroke:var(--secondary-text-color);stroke-width:1;opacity:.6}
       .tick{font-size:11px;fill:var(--secondary-text-color)}
       .area{stroke:none;fill-opacity:.88}
+      .soc-line{fill:none;stroke-width:1.8;stroke-dasharray:3 3}
+      .chip.soc{width:14px;height:0;border-radius:0;border-top:2px dashed;background:none}
       .home{fill:none;stroke:var(--primary-text-color);stroke-width:1.5;stroke-dasharray:4 3}
       .guide{stroke:var(--primary-text-color);stroke-width:1;opacity:.5}
       .legend{display:flex;flex-wrap:wrap;gap:6px 16px;padding-top:8px;font-size:12px;color:var(--primary-text-color)}
@@ -696,8 +700,15 @@ class EnergyPowerGraphCard extends HTMLElement {
     let maxPos = 0;
     let maxNeg = 0;
     for (let i = 0; i < n; i++) {
-      if (runP[i] > maxPos) maxPos = runP[i];
-      if (-runN[i] > maxNeg) maxNeg = -runN[i];
+      if (energy) {
+        for (const node of nodes) {
+          if (!Number.isFinite(node.v[i])) continue;
+          maxPos=Math.max(maxPos,Math.abs(node.v[i]));
+        }
+      } else {
+        if (runP[i] > maxPos) maxPos = runP[i];
+        if (-runN[i] > maxNeg) maxNeg = -runN[i];
+      }
       if (!energy && cfg.show_home && homeV[i] > maxPos) maxPos = homeV[i];
     }
 
@@ -709,7 +720,9 @@ class EnergyPowerGraphCard extends HTMLElement {
     const W = 640;
     const H = 300;
     const L = 48;
-    const Rm = 12;
+    const socNodes=!energy && cfg.show_soc ? nodes.filter(node=>node.soc) : [];
+    const Rm = socNodes.length ? 44 : 12;
+    this._plotRight=Rm;
     const T = 12;
     const B = 26;
     const pw = W - L - Rm;
@@ -737,11 +750,32 @@ class EnergyPowerGraphCard extends HTMLElement {
       return path;
     };
 
-    const areas = [...posL, ...negL].map(l => energy ? buckets.map((b,i)=>{
-      if (!Number.isFinite(l.nd.v[i]) || l.hi[i]===l.lo[i]) return "";
-      const left=tx(b.start),width=tx(b.end)-left;
-      return `<rect class="area energy-bar" fill="${l.color}" x="${(left+width*.1).toFixed(1)}" width="${Math.max(.1,width*.8).toFixed(1)}" y="${Math.min(y(l.lo[i]),y(l.hi[i])).toFixed(1)}" height="${Math.abs(y(l.hi[i])-y(l.lo[i])).toFixed(1)}"></rect>`;
-    }).join("") : `<path class="area" fill="${l.color}" d="${area(l.lo,l.hi)}"></path>`).join("");
+    // Fixed series slots keep the same source in the same position in every bucket,
+    // including empty slots for zero or missing readings. Each bar starts at zero.
+    const socY=value=>T+(100-value)/100*ph;
+    let socPaths="",socAxis="";
+    for (const node of socNodes) {
+      let path="",pen=false;
+      for (let i=0;i<n;i++) {
+        if (!Number.isFinite(node.soc[i])) {pen=false;continue;}
+        path+=`${pen ? "L" : "M"}${x(i).toFixed(1)},${socY(node.soc[i]).toFixed(1)}`;pen=true;
+      }
+      if (path) socPaths+=`<path class="soc-line" stroke="${node.posColor}" d="${path}"></path>`;
+    }
+    if (socNodes.length) {
+      for (const value of [0,25,50,75,100]) socAxis+=`<text class="tick soc-tick" x="${W-Rm+6}" y="${socY(value)+4}" text-anchor="start">${value}</text>`;
+      socAxis+=`<text class="tick" x="${W-Rm+6}" y="${T-2}">SoC %</text>`;
+    }
+
+    const areas = energy ? buckets.map((bucket,i)=>{
+      const left=tx(bucket.start),width=tx(bucket.end)-left,slot=width*.8/Math.max(1,nodes.length);
+      return nodes.map((node,j)=>{
+        const signed=node.v[i],value=Math.abs(signed);
+        if (!Number.isFinite(value) || value===0) return "";
+        const barX=left+width*.1+slot*j+slot*.07;
+        return `<rect class="area energy-bar" data-bucket="${i}" data-series="${j}" data-value="${value}" data-signed-value="${signed}" data-zero-y="${y(0).toFixed(2)}" fill="${signed>=0 ? node.posColor : node.negColor}" x="${barX.toFixed(3)}" width="${(slot*.86).toFixed(3)}" y="${Math.min(y(0),y(value)).toFixed(2)}" height="${Math.abs(y(value)-y(0)).toFixed(2)}"></rect>`;
+      }).join("");
+    }).join("") : [...posL,...negL].map(layer=>`<path class="area" fill="${layer.color}" d="${area(layer.lo,layer.hi)}"></path>`).join("");
 
     // home line (breaks at gaps)
     let hd = "";
@@ -791,19 +825,20 @@ class EnergyPowerGraphCard extends HTMLElement {
         return `<span>${chips}${esc(nd.label)}</span>`;
       })
       .join("");
+    const socLegend=socNodes.map(node=>`<span><i class="chip soc" style="border-color:${node.posColor}"></i>${esc(node.label)} SoC</span>`).join("");
     const homeLegend = !energy && cfg.show_home ? `<span><i class="chip home"></i>Home</span>` : "";
 
     const title = cfg.title ? `<div class="hdr">${esc(cfg.title)}</div>` : "";
     this._setBody(`${this._style()}<ha-card>${title}${this._toolbar()}
       <div class="wrap">
         <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${energy ? "Energy per period" : "Power over time"}">
-          ${yTicks}${xTicks}${areas}${homePath}
+          ${yTicks}${xTicks}${areas}${homePath}${socPaths}${socAxis}
           <line class="guide" style="display:none" x1="0" x2="0" y1="${T}" y2="${T + ph}"></line>
           <rect class="hit" x="${L}" y="${T}" width="${pw}" height="${ph}" fill="transparent"></rect>
         </svg>
         <div class="tip"></div>
       </div>
-      <div class="legend">${legend}${homeLegend}</div>${energy && nodes.some(nd=>nd.assumedZero?.some(Boolean)) ? '<div class="history-note assumed-zero-note">Source gaps before first data, or prolonged gaps meeting the configured duration, are assumed zero. See Energy data diagnostics. Home totals include this assumption.</div>' : ""}${energy ? '<div class="history-note">Recorded energy counters · no source allocation. Home (balance), when shown, includes losses and measurement differences. Shorter gaps remain unavailable; hover to check availability.</div>' : ""}${this._availabilityDiagnostics()}</ha-card>`);
+      <div class="legend">${legend}${homeLegend}${socLegend}</div>${energy && nodes.some(nd=>nd.assumedZero?.some(Boolean)) ? '<div class="history-note assumed-zero-note">Source gaps before first data, or prolonged gaps meeting the configured duration, are assumed zero. See Energy data diagnostics. Home totals include this assumption.</div>' : ""}${energy ? '<div class="history-note">Recorded energy counters · no source allocation. Home (balance), when shown, includes losses and measurement differences. Shorter gaps remain unavailable; hover to check availability.</div>' : ""}${this._availabilityDiagnostics()}</ha-card>`);
     this._wireToolbar();
     const diagnostics=this.shadowRoot.querySelector(".availability-diagnostics");
     diagnostics?.addEventListener("toggle",()=>{this._availabilityOpen=diagnostics.open;});
@@ -837,6 +872,7 @@ class EnergyPowerGraphCard extends HTMLElement {
           return `<div class="r"><span><i class="chip" style="background:${col}"></i> ${esc(nd.label)}</span><b>${val}</b></div>`;
         })
         .join("");
+      for (const node of socNodes) rows+=`<div class="r"><span><i class="chip soc" style="border-color:${node.posColor}"></i> ${esc(node.label)} SoC</span><b>${Number.isFinite(node.soc[i]) ? node.soc[i].toFixed(1)+"%" : "Unavailable"}</b></div>`;
       if (!energy && cfg.show_home) {
         rows += `<div class="r"><span><i class="chip home"></i> Home</span><b>${Number.isNaN(homeV[i]) ? "—" : fmtPower(homeV[i])}</b></div>`;
       }
@@ -908,7 +944,7 @@ registerCard("energy-power-graph-card", EnergyPowerGraphCard, "Better Energy: Po
 
     const L = 48;
     const W = 640;
-    const R = 12;
+    const R = this._plotRight ?? 12;
     const T = 12;
     const H = 300;
     const B = 26;

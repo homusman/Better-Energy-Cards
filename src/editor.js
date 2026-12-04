@@ -18,6 +18,7 @@ const GRAPH = [
   ["hours", "Rolling window, when picker is off (hours)", "number", 24, 1, 744],
   ["refresh_minutes", "History refresh (minutes)", "number", 2, 0.25, 1440],
   ["show_home", "Show calculated home load", "checkbox", true],
+  ["show_soc", "Show battery SoC in power history", "checkbox", true],
   ["assume_zero_gap_hours", "Assume zero after missing hours (0 disables)", "number", 24, 0, 8760],
 ];
 const COMMON = [
