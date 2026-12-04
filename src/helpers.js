@@ -41,6 +41,7 @@ export function validateConfig(config, graph = false) {
       throw new Error(`${key} must be between ${min} and ${max}.`);
     }
   }
+  if (graph && config.assume_zero_gap_hours !== undefined && (!Number.isFinite(Number(config.assume_zero_gap_hours)) || Number(config.assume_zero_gap_hours)<0 || Number(config.assume_zero_gap_hours)>8760)) throw new Error("assume_zero_gap_hours must be between 0 and 8760.");
   if (graph && config.last_hours !== undefined && (!Number.isFinite(Number(config.last_hours)) || Number(config.last_hours)<1 || Number(config.last_hours)>744)) throw new Error("last_hours must be between 1 and 744.");
   if (graph && config.range_mode !== undefined && !["calendar","rolling"].includes(config.range_mode)) throw new Error("range_mode must be calendar or rolling.");
   if (graph && config.energy_bucket !== undefined && !["auto","hour","day","week","month"].includes(config.energy_bucket)) throw new Error("energy_bucket must be auto, hour, day, week or month.");

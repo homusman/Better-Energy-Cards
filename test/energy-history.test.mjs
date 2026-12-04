@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {historyMode,energyBuckets,energyConnections,bucketValues,zonedDate,discoverEnergyStarts,fillBeforeFirstData} from "../src/energy-history.js";
+import {historyMode,energyBuckets,energyConnections,bucketValues,zonedDate,discoverEnergyStarts,fillBeforeFirstData,longEnergyGaps,fillLongEnergyGaps,discoverEnergyGaps} from "../src/energy-history.js";
 
 test("automatic mode and aggregation use the selected full range",()=>{
   assert.deepEqual(historyMode(0,86400000),{mode:"power",period:"hour"});
@@ -79,4 +79,32 @@ test("a mixed bucket spanning first data flags its assumed-zero portion without 
  const values=Float64Array.from([3,NaN]);
  assert.deepEqual([...fillBeforeFirstData(values,buckets,12*3600000)],[1,0]);
  assert.equal(values[0],3);assert.ok(Number.isNaN(values[1]));
+});
+
+
+
+test("old established readings no longer prevent zero assumptions during a long gap",()=>{
+ const day=86400000,hour=3600000;
+ const rows=[{start:new Date(0).toISOString(),end:new Date(day).toISOString(),sum:1},{start:new Date(day).toISOString(),end:new Date(2*day).toISOString(),sum:2},{start:new Date(10*day).toISOString(),end:new Date(11*day).toISOString(),sum:3}];
+ const gaps=longEnergyGaps(rows,0,12*day,0,24,"day");
+ assert.deepEqual(gaps,[{start:2*day,end:10*day},{start:11*day,end:12*day}]);
+ const values=Float64Array.from([2,NaN,NaN]);
+ const masks=fillLongEnergyGaps(values,[{start:day,end:2*day},{start:5*day,end:6*day},{start:12*day,end:13*day}],gaps,12*day);
+ assert.equal(values[0],2);assert.equal(values[1],0);assert.ok(Number.isNaN(values[2]));assert.deepEqual([...masks],[0,1,0]);
+ const short=longEnergyGaps([{start:new Date(0).toISOString(),end:new Date(hour).toISOString(),sum:0},{start:new Date(2*hour).toISOString(),end:new Date(3*hour).toISOString(),sum:0}],0,3*hour,0,24);
+ assert.deepEqual(short,[]);
+});
+
+test("short windows inside a long outage use surrounding history and a configurable threshold",async()=>{
+ const day=86400000,now=20*day;
+ const hass={async callWS(request){assert.ok(Date.parse(request.start_time)<=8*day);return {pv:[]};}};
+ const result=await discoverEnergyGaps(hass,["pv"],{start:10*day,end:11*day},{pv:day},24,now);
+ assert.ok(result.gaps.pv.some(g=>g.start<=10*day && g.end>=11*day));
+ assert.deepEqual((await discoverEnergyGaps(hass,["pv"],{start:10*day,end:11*day},{pv:day},0,now)).gaps,{});
+ const failed=await discoverEnergyGaps({async callWS(){throw new Error("offline");}},["pv"],{start:10*day,end:11*day},{pv:day},24,now);
+ assert.deepEqual(failed.gaps,{});assert.equal(failed.error,"offline");
+});
+
+test("unknown statistics without any proven record are not treated as intentional outages",()=>{
+ assert.deepEqual(longEnergyGaps([],0,10*86400000,undefined,24),[]);
 });

@@ -1,4 +1,4 @@
-import { historyMode, energyBuckets, energyConnections, bucketValues, discoverEnergyStarts, fillBeforeFirstData } from "./energy-history.js";
+import { historyMode, energyBuckets, energyConnections, bucketValues, discoverEnergyStarts, fillBeforeFirstData, discoverEnergyGaps, fillLongEnergyGaps } from "./energy-history.js";
 import { VERSION, timestampMs, localDayStart, registerCard, validateConfig } from "./helpers.js";
 
 /*
@@ -81,6 +81,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       show_home: true,
       date_picker: config.hours === undefined,
       render_mode: "auto",
+      assume_zero_gap_hours: 24,
       invert_grid: false,
       invert_battery: false,
       ...config,
@@ -282,14 +283,21 @@ class EnergyPowerGraphCard extends HTMLElement {
     const stats=await this._hass.callWS({type:"recorder/statistics_during_period", start_time:new Date(range.start).toISOString(), end_time:new Date(Math.min(range.end,Date.now())).toISOString(), statistic_ids:ids, period:period === "week" ? "day" : period, types:["change"], units:{energy:"kWh"}});
     if (generation!==this._generation) return;
     const connection=this._hass.connection || this._hass.callWS;
-    if (connection!==this._energyStartConnection) {
+    if (connection!==this._energyStartConnection || this._energyStartPolicy!==this._config.assume_zero_gap_hours) {
       this._energyStartConnection=connection;
+      this._energyStartPolicy=this._config.assume_zero_gap_hours;
       this._energyStartCache=new Map();
     }
     const starts=await discoverEnergyStarts(this._hass,ids,this._energyStartCache);
     if (generation!==this._generation) return;
+    const availability=await discoverEnergyGaps(this._hass,ids,range,starts,this._config.assume_zero_gap_hours);
+    if (generation!==this._generation) return;
     const raw=Object.fromEntries(ids.map(id=>[id,bucketValues(stats?.[id],buckets)]));
-    const assumed=Object.fromEntries(ids.map(id=>[id,fillBeforeFirstData(raw[id],buckets,starts[id])]));
+    const assumed=Object.fromEntries(ids.map(id=>{
+      const before=fillBeforeFirstData(raw[id],buckets,starts[id]);
+      const long=fillLongEnergyGaps(raw[id],buckets,availability.gaps[id] || []);
+      return [id,Uint8Array.from(before,(value,i)=>value || long[i])];
+    }));
     const counts={};
     for (const node of nodes) {
       const index=counts[node.kind] ??= new Map();
@@ -308,9 +316,15 @@ class EnergyPowerGraphCard extends HTMLElement {
     }
     const seen={};
     for (const node of nodes) {const name=node.label; seen[name]=(seen[name]||0)+1; if (seen[name]>1) node.label=`${name} ${seen[name]}`;}
-    this._data={times:buckets.map(b=>b.start),nodes,t0:range.start,tEnd:range.end,buckets,energy:true,period};
+    this._data={times:buckets.map(b=>b.start),nodes,t0:range.start,tEnd:range.end,buckets,energy:true,period,availability:ids.map(id=>({id,...this._energyStartCache.get(id),gaps:(availability.gaps[id] || []).filter(g=>g.end>range.start && g.start<range.end).length,gapError:availability.error,assumedBuckets:[...assumed[id]].filter(Boolean).length}))};
     this._at=Date.now();
     this._render();
+  }
+
+  _availabilityDiagnostics() {
+    if (!this._data?.energy) return "";
+    const rows=(this._data.availability || []).map(item=>`<div class="availability-source"><b>${esc(item.id)}</b><div>First record: ${Number.isFinite(item.first) ? esc(this._fmtTime(item.first)) : "Unknown"}</div><div>Long gaps in range: ${item.gaps || 0}; buckets using assumptions: ${item.assumedBuckets || 0}</div><div>Gap policy: ${this._config.assume_zero_gap_hours>0 ? `assume zero after ${this._config.assume_zero_gap_hours} hours` : "disabled"}</div><div>${esc(item.gapError || item.reason || "No first-data result")}</div></div>`).join("");
+    return `<details class="availability-diagnostics" ${this._availabilityOpen ? "open" : ""}><summary>Energy data diagnostics · v${VERSION}</summary>${rows}<button type="button" class="refresh-availability">Refresh data checks</button></details>`;
   }
 
   // ---------- Energy settings -> nodes ----------
@@ -615,6 +629,9 @@ class EnergyPowerGraphCard extends HTMLElement {
       .history-toolbar label{display:flex;gap:5px;align-items:center}
       input[aria-label="Last hours"]{width:64px;box-sizing:border-box}
       select,input,button{font:inherit;color:var(--primary-text-color);background:var(--card-background-color);padding:6px;border:1px solid var(--divider-color);border-radius:6px}
+      .availability-diagnostics{font-size:12px;margin-top:10px;color:var(--secondary-text-color)}
+      .availability-source{padding:8px 0;overflow-wrap:anywhere;border-bottom:1px solid var(--divider-color)}
+      .availability-diagnostics summary{cursor:pointer}
       .history-note{font-size:11px;color:var(--secondary-text-color);margin-top:10px}
       .msg{padding:8px 0;color:var(--secondary-text-color)}
     </style>`;
@@ -786,8 +803,11 @@ class EnergyPowerGraphCard extends HTMLElement {
         </svg>
         <div class="tip"></div>
       </div>
-      <div class="legend">${legend}${homeLegend}</div>${energy && nodes.some(nd=>nd.assumedZero?.some(Boolean)) ? '<div class="history-note assumed-zero-note">Earlier source gaps are assumed zero before that statistic’s first recorded data. Home totals include this assumption.</div>' : ""}${energy ? '<div class="history-note">Recorded energy counters · no source allocation. Home (balance), when shown, includes losses and measurement differences. Missing readings after first data remain unavailable; hover to check availability.</div>' : ""}</ha-card>`);
+      <div class="legend">${legend}${homeLegend}</div>${energy && nodes.some(nd=>nd.assumedZero?.some(Boolean)) ? '<div class="history-note assumed-zero-note">Source gaps before first data, or prolonged gaps meeting the configured duration, are assumed zero. See Energy data diagnostics. Home totals include this assumption.</div>' : ""}${energy ? '<div class="history-note">Recorded energy counters · no source allocation. Home (balance), when shown, includes losses and measurement differences. Shorter gaps remain unavailable; hover to check availability.</div>' : ""}${this._availabilityDiagnostics()}</ha-card>`);
     this._wireToolbar();
+    const diagnostics=this.shadowRoot.querySelector(".availability-diagnostics");
+    diagnostics?.addEventListener("toggle",()=>{this._availabilityOpen=diagnostics.open;});
+    this.shadowRoot.querySelector(".refresh-availability")?.addEventListener("click",()=>{this._energyStartCache?.clear();this._generation++;this._loading=false;this._load();});
 
     // hover
     const svg = this.shadowRoot.querySelector("svg");

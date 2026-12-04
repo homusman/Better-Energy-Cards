@@ -76,10 +76,9 @@ export function bucketValues(rows, buckets) {
 
 
 const statTime = value => typeof value === "number" ? (Math.abs(value)<1e11 ? value*1000 : value) : Date.parse(value);
-const firstRecorded = rows => (rows || []).filter(row=>Number.isFinite(row.sum) && Number.isFinite(statTime(row.start))).sort((a,b)=>statTime(a.start)-statTime(b.start))[0];
+const recordedRows = rows => (rows || []).filter(row=>Number.isFinite(row.sum) && Number.isFinite(statTime(row.start))).sort((a,b)=>statTime(a.start)-statTime(b.start));
 
-// Discover globally, rather than using the first point in the selected window.
-// A month scan locates the oldest retained month; only that month is read hourly.
+// Locate the first energy record without confusing it with power availability.
 export async function discoverEnergyStarts(hass, ids, cache, now=Date.now()) {
   const pending=ids.filter(id=>!cache.has(id) || cache.get(id).expires<=now);
   if (pending.length) {
@@ -88,11 +87,8 @@ export async function discoverEnergyStarts(hass, ids, cache, now=Date.now()) {
       const months=await request(pending,0,now,"month");
       const batches=new Map();
       for (const id of pending) {
-        const first=firstRecorded(months?.[id]);
-        if (!first) {
-          cache.set(id,{first:undefined,expires:now+300000});
-          continue;
-        }
+        const first=recordedRows(months?.[id])[0];
+        if (!first) {cache.set(id,{first:undefined,reason:"No recorded energy statistics",expires:now+300000});continue;}
         const start=statTime(first.start);
         const end=Number.isFinite(statTime(first.end)) ? statTime(first.end) : energyBuckets(start,start+40*86400000,"month",hass.config?.time_zone)[0].end;
         const key=`${start}:${end}`;
@@ -103,19 +99,60 @@ export async function discoverEnergyStarts(hass, ids, cache, now=Date.now()) {
         try {
           const hours=await request(batch.ids,batch.start,Math.min(batch.end,now),"hour");
           for (const id of batch.ids) {
-            const row=firstRecorded(hours?.[id]);
-            cache.set(id,{first:row ? statTime(row.start) : undefined,expires:now+(row ? 3600000 : 300000)});
+            const row=recordedRows(hours?.[id])[0];
+            cache.set(id,{first:row ? statTime(row.start) : undefined,reason:row ? "First recorded energy data" : "No hourly energy records",expires:now+(row ? 3600000 : 300000)});
           }
-        } catch {
-          for (const id of batch.ids) cache.set(id,{first:cache.get(id)?.first,expires:now+300000});
+        } catch(error) {
+          for (const id of batch.ids) cache.set(id,{...cache.get(id),reason:`Hourly lookup failed: ${error?.message || error?.code || "request failed"}`,expires:now+300000});
         }
       }));
-    } catch {
-      // No proven boundary means no assumed zeros. Keep chart loading independent.
-      for (const id of pending) cache.set(id,{first:cache.get(id)?.first,expires:now+300000});
+    } catch(error) {
+      for (const id of pending) cache.set(id,{...cache.get(id),reason:`First-data lookup failed: ${error?.message || error?.code || "request failed"}`,expires:now+300000});
     }
   }
   return Object.fromEntries(ids.map(id=>[id,cache.get(id)?.first]));
+}
+
+export function longEnergyGaps(rows,start,end,firstKnown,thresholdHours,period="hour") {
+  if (!(thresholdHours>0) || end<=start) return [];
+  const threshold=thresholdHours*3600000,gaps=[];
+  let cursor=start,known=Number.isFinite(firstKnown) && firstKnown<=start;
+  for (const row of recordedRows(rows)) {
+    const a=statTime(row.start),b=Number.isFinite(statTime(row.end)) ? statTime(row.end) : a+(period==="day" ? 86400000 : 3600000);
+    if (b<=start || a>=end || b<=a) continue;
+    const left=Math.max(start,a),right=Math.min(end,b);
+    if (known && left-cursor>=threshold) gaps.push({start:cursor,end:left});
+    cursor=Math.max(cursor,right);known=true;
+  }
+  if (known && end-cursor>=threshold) gaps.push({start:cursor,end});
+  return gaps;
+}
+
+export function fillLongEnergyGaps(values,buckets,gaps,now=Date.now()) {
+  const assumed=new Uint8Array(values.length);
+  for (let i=0;i<values.length;i++) {
+    const a=buckets[i].start,b=Math.min(buckets[i].end,now);
+    if (b<=a) continue;
+    if (!Number.isFinite(values[i])) {
+      if (gaps.some(g=>a>=g.start && b<=g.end)) {values[i]=0;assumed[i]=1;}
+    } else if (gaps.some(g=>Math.max(a,g.start)<Math.min(b,g.end))) assumed[i]=1;
+  }
+  return assumed;
+}
+
+export async function discoverEnergyGaps(hass,ids,range,starts,thresholdHours,now=Date.now()) {
+  if (!(thresholdHours>0)) return {gaps:{},error:undefined};
+  // Context either side identifies long outages even in a short selected window.
+  const context=Math.max(48,thresholdHours*2)*3600000;
+  const start=Math.max(0,range.start-context),end=Math.min(now,range.end+context);
+  if (end<=start) return {gaps:{},error:undefined};
+  const period=end-start>62*86400000 ? "day" : "hour";
+  try {
+    const stats=await hass.callWS({type:"recorder/statistics_during_period",statistic_ids:ids,start_time:new Date(start).toISOString(),end_time:new Date(end).toISOString(),period,types:["sum"],units:{energy:"kWh"}});
+    return {gaps:Object.fromEntries(ids.map(id=>[id,longEnergyGaps(stats?.[id],start,end,starts[id],thresholdHours,period)])),error:undefined};
+  } catch(error) {
+    return {gaps:{},error:error?.message || error?.code || "Availability lookup failed"};
+  }
 }
 
 export function fillBeforeFirstData(values,buckets,first) {

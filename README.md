@@ -115,9 +115,15 @@ Energy bars read **changes in the Energy dashboard's energy counters**, requeste
 
 A bucket can contain both import and export, or both battery charge and discharge. Both remain visible. **Home (balance)** is the residual of the configured connections and therefore includes losses and measurement differences; when an explicit home energy source exists, its measured consumption is used instead. Consistent electrical measurement boundaries are essential. These bars describe energy movements, not a sum of distinct household consumption categories; do not add every series together as total consumption.
 
-Before each selected statistic's first retained hourly energy statistic, missing complete buckets are assumed zero. The card discovers this boundary from Recorder across the full available history, independently of the selected window; a recorded zero counts as data. Gaps at or after that boundary stay unavailable. A source with no recorded statistics, or whose first-data query fails, stays unavailable rather than being assumed zero. The card labels assumed-zero source values and affected Home (balance) totals in hover details, with a visible note under the graph. This is a display assumption, not a determination of when equipment was installed: if the equipment was producing before its counter was recorded, historical home energy will be understated. Recorder data is not changed. Results are cached per statistic/connection and rechecked periodically.
+Before each selected statistic's first retained hourly energy statistic, missing complete buckets are assumed zero. In addition, **gaps lasting at least 24 hours are assumed zero by default**, even if earlier records exist. This covers a source briefly polled during setup, disabled for weeks and later enabled again. Actual recorded values, including genuine zeros and old setup readings, are preserved. Short gaps remain unavailable and make calculated home energy incomplete.
 
-Other missing counters remain unavailable in the hover panel and are omitted from the stack. Negative counter corrections are omitted rather than shown as reverse energy. Partial recorded periods can contain incomplete totals. No helper entities, additional Recorder storage or inverter changes are required. The card reads existing statistics; installing it does not recover missing historical measurements.
+Set `assume_zero_gap_hours` in YAML or the visual editor to change the duration; `0` disables the long-gap rule while retaining pre-first-record assumptions. This is an explicit display policy, not proof that equipment was removed. If a real failure lasts longer than the threshold while energy is still flowing, the resulting home total will be understated. No missing production is reconstructed and Recorder data is unchanged.
+
+The lookup uses the **energy statistic selected in HA Energy settings**, not the associated power sensor. Context before/after the selected range detects prolonged gaps even when viewing a few hours within one. Long ranges use daily availability intervals conservatively rather than fetching years of hourly rows. A source with no known records, or a failed lookup, is not blindly treated as zero. Recorded availability is not the same as physical operation or live sensor status.
+
+Hover values and affected Home (balance) totals identify assumed-zero inputs, with a visible note under the graph. **Energy data diagnostics** lists each selected energy statistic ID, its first record, gap policy, long-gap count and number of buckets using assumptions. **Refresh data checks** reruns the lookups. This also displays the card version.
+
+Negative counter corrections are omitted rather than shown as reverse energy. Partial recorded periods can contain incomplete totals. No helper entities, additional Recorder storage or inverter changes are required. Installing the card does not recover missing historical measurements.
 
 ### Power traces and existing configurations
 
@@ -130,6 +136,7 @@ Existing YAML containing `hours` retains its rolling window unless `date_picker:
 | `title` | None | Optional card title |
 | `date_picker` | true for new cards | Show the native picker; existing explicit `hours` configurations default to false |
 | `collection_key` | `energy_better_graph` | Shared date selection group; must start with `energy_`. Give graphs different keys for independent ranges. Use the same key as stock Energy cards to synchronize them. |
+| `assume_zero_gap_hours` | 24 | Assume zero for missing energy-statistic intervals at least this long; 0 disables this long-gap rule |
 | `energy_bucket` | `auto` | Initial energy aggregation: auto, hour, day, week or month |
 | `range_mode` | calendar with picker; rolling otherwise | Initial calendar or rolling range |
 | `last_hours` | 24, or existing hours | Initial Last N hours value, 1–744 |
@@ -155,7 +162,7 @@ The cards refresh while attached to a dashboard. Timers and collection subscript
 
 ## Manual installation and rollback
 
-Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.2.2` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
+Download `better-energy-cards.js` from a release, place it in `/config/www/`, and add `/local/better-energy-cards.js?v=0.2.3` as a JavaScript module resource. Use either manual installation or HACS, not both. Release assets include a SHA-256 checksum.
 
 To roll back, select an earlier release in HACS and fully reload the frontend. To return to your old manual files, remove the HACS resource and restore the original resource entries, then reload. No backend entities, inverter settings, services or Recorder data are modified by installation or removal.
 

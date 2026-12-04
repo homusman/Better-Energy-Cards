@@ -291,11 +291,47 @@ test("new PV restores pre-data home buckets but a subsequent PV outage stays inc
   }
   return output;
  }});
- const graph=card(w,"graph",{hours:168,render_mode:"energy",energy_bucket:"day"},hass);
+ const graph=card(w,"graph",{hours:168,render_mode:"energy",energy_bucket:"day",assume_zero_gap_hours:0},hass);
  graph._rangeMode="calendar";graph._range={start,end:start+7*86400000};graph._generation++;graph._loading=false;graph._load();await flush();
  const solar=graph._data.nodes.find(n=>n.kind==="solar"),home=graph._data.nodes.find(n=>n.kind==="home");
  assert.equal(solar.v[0],0);assert.equal(solar.assumedZero[0],1);
  assert.ok(Number.isFinite(home.v[0]));assert.equal(home.assumedZero[0],1);
  assert.ok(Number.isNaN(solar.v[4]));assert.ok(Number.isNaN(home.v[4]));
- assert.match(graph.shadowRoot.textContent,/assumed zero before/);
+ assert.match(graph.shadowRoot.textContent,/assumed zero/);
+});
+
+
+test("energy diagnostics name the selected energy statistic and detected cutoff",async t=>{
+ const w=setup(t),graph=card(w,"graph",{hours:168,render_mode:"energy"});await flush();
+ const diagnostics=graph.shadowRoot.querySelector('.availability-diagnostics');
+ assert.ok(diagnostics);assert.match(diagnostics.textContent,/sensor.solar_energy/);
+ assert.doesNotMatch(diagnostics.textContent,/sensor.solar_power/);
+ assert.match(diagnostics.textContent,/First record:/);assert.match(diagnostics.textContent,/Long gaps in range:/);
+ const previous=graph._energyStartCache;
+ graph.setConfig({type:'custom:energy-power-graph-card',hours:168,render_mode:'energy',date_picker:false,assume_zero_gap_hours:0});await flush();
+ assert.notEqual(graph._energyStartCache,previous);
+});
+
+
+test("Solis commissioning readings followed by weeks of missing energy restore historical home totals",async t=>{
+ const w=setup(t),prefs=preferences(),day=86400000,start=Date.parse("2026-10-01T00:00:00Z"),resume=Date.parse("2026-12-04T00:00:00Z"),end=Date.parse("2026-12-07T00:00:00Z");
+ w.Date.now=()=>end;
+ const hass=mockHass(prefs,{"recorder/statistics_during_period":request=>{
+  const from=Date.parse(request.start_time),until=Date.parse(request.end_time);
+  if(request.types.includes("sum") && request.period==="month")return Object.fromEntries(request.statistic_ids.map(id=>[id,[{start,end:start+31*day,sum:0}]]));
+  const step=request.period==="hour" ? 3600000 : day;
+  return Object.fromEntries(request.statistic_ids.map(id=>{
+   const rows=[];
+   for(let time=Math.max(start,from);time<until;time+=step){
+    if(id==="sensor.solar_energy" && time>=start+2*day && time<resume)continue;
+    rows.push({start:time,end:time+step,sum:1,change:1});
+   }
+   return [id,rows];
+  }));
+ }});hass.config.time_zone="UTC";
+ const graph=card(w,"graph",{hours:168,render_mode:"energy",energy_bucket:"day"},hass);
+ graph._rangeMode="calendar";graph._range={start,end};graph._generation++;graph._loading=false;graph._load();await flush();
+ const pv=graph._data.nodes.find(node=>node.kind==="solar"),home=graph._data.nodes.find(node=>node.kind==="home");
+ assert.equal(pv.v[0],1);assert.equal(pv.v[10],0);assert.equal(pv.assumedZero[10],1);assert.ok(Number.isFinite(home.v[10]));
+ assert.match(graph.shadowRoot.querySelector('.availability-diagnostics').textContent,/Long gaps in range: 1/);
 });
