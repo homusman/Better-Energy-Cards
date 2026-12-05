@@ -304,6 +304,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       const index=counts[node.kind] ??= new Map();
       if (!index.has(node.sourceIndex)) index.set(node.sourceIndex,index.size);
       node.idx=index.get(node.sourceIndex);
+      node.sourceLabel=node.label;
       node.label=`${node.label} ${node.direction}`;
       node.assumedZero=Uint8Array.from(buckets,(_,i)=>node.energyIds.some(id=>assumed[id][i]) ? 1 : 0);
       node.v=Float64Array.from(buckets,(_,i)=>node.energyIds.every(id=>Number.isFinite(raw[id][i])) ? node.sign*node.energyIds.reduce((sum,id)=>sum+raw[id][i],0) : NaN);
@@ -626,6 +627,8 @@ class EnergyPowerGraphCard extends HTMLElement {
         border:1px solid var(--divider-color);border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,.25)}
       .tip .t{color:var(--secondary-text-color);margin-bottom:4px}
       .tip .r{display:flex;align-items:center;gap:6px;justify-content:space-between;white-space:nowrap}
+      .tip .class-total{margin-top:8px;border-top:1px solid var(--divider-color);padding-top:4px}
+      .tip .contribution{padding-left:12px}
       .tip .r b{font-weight:500;margin-left:12px}
       .history-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--secondary-text-color);padding-bottom:10px}
       .range-controls,.view-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -697,14 +700,22 @@ class EnergyPowerGraphCard extends HTMLElement {
       homeV[i] = any && nodes.every(nd => Number.isFinite(nd.v[i])) ? s : NaN;
     }
 
+    const energyGroups=[];
+    if (energy) for (const [index,node] of nodes.entries()) {
+      const key=`${node.kind}:${node.direction || "consumption"}`;
+      let group=energyGroups.find(group=>group.key===key);
+      if (!group) {
+        const label=node.kind==="solar" ? "Solar production" : node.kind==="battery" ? `Battery ${node.direction}` : node.kind==="grid" ? `Grid ${node.direction}` : "Household consumption";
+        group={key,label,members:[]};energyGroups.push(group);
+      }
+      group.members.push({node,index});
+    }
+
     let maxPos = 0;
     let maxNeg = 0;
     for (let i = 0; i < n; i++) {
       if (energy) {
-        for (const node of nodes) {
-          if (!Number.isFinite(node.v[i])) continue;
-          maxPos=Math.max(maxPos,Math.abs(node.v[i]));
-        }
+        for (const group of energyGroups) maxPos=Math.max(maxPos,group.members.reduce((total,{node})=>total+(Number.isFinite(node.v[i]) ? Math.abs(node.v[i]) : 0),0));
       } else {
         if (runP[i] > maxPos) maxPos = runP[i];
         if (-runN[i] > maxNeg) maxNeg = -runN[i];
@@ -750,8 +761,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       return path;
     };
 
-    // Fixed series slots keep the same source in the same position in every bucket,
-    // including empty slots for zero or missing readings. Each bar starts at zero.
+    // Fixed class slots stack source magnitudes, keeping opposite directions separate.
     const socY=value=>T+(100-value)/100*ph;
     let socPaths="",socAxis="";
     for (const node of socNodes) {
@@ -768,12 +778,16 @@ class EnergyPowerGraphCard extends HTMLElement {
     }
 
     const areas = energy ? buckets.map((bucket,i)=>{
-      const left=tx(bucket.start),width=tx(bucket.end)-left,slot=width*.8/Math.max(1,nodes.length);
-      return nodes.map((node,j)=>{
-        const signed=node.v[i],value=Math.abs(signed);
-        if (!Number.isFinite(value) || value===0) return "";
+      const left=tx(bucket.start),width=tx(bucket.end)-left,slot=width*.8/Math.max(1,energyGroups.length);
+      return energyGroups.map((group,j)=>{
+        let total=0;
         const barX=left+width*.1+slot*j+slot*.07;
-        return `<rect class="area energy-bar" data-bucket="${i}" data-series="${j}" data-value="${value}" data-signed-value="${signed}" data-zero-y="${y(0).toFixed(2)}" fill="${signed>=0 ? node.posColor : node.negColor}" x="${barX.toFixed(3)}" width="${(slot*.86).toFixed(3)}" y="${Math.min(y(0),y(value)).toFixed(2)}" height="${Math.abs(y(value)-y(0)).toFixed(2)}"></rect>`;
+        return group.members.map(({node,index})=>{
+          const signed=node.v[i],value=Math.abs(signed);
+          if (!Number.isFinite(value) || value===0) return "";
+          const bottom=total;total+=value;
+          return `<rect class="area energy-bar" data-bucket="${i}" data-series="${index}" data-class="${group.key}" data-stack-base="${bottom}" data-value="${value}" data-signed-value="${signed}" data-zero-y="${y(0).toFixed(2)}" fill="${signed>=0 ? node.posColor : node.negColor}" x="${barX.toFixed(3)}" width="${(slot*.86).toFixed(3)}" y="${y(total).toFixed(2)}" height="${Math.abs(y(total)-y(bottom)).toFixed(2)}"></rect>`;
+        }).join("");
       }).join("");
     }).join("") : [...posL,...negL].map(layer=>`<path class="area" fill="${layer.color}" d="${area(layer.lo,layer.hi)}"></path>`).join("");
 
@@ -872,6 +886,13 @@ class EnergyPowerGraphCard extends HTMLElement {
           return `<div class="r"><span><i class="chip" style="background:${col}"></i> ${esc(nd.label)}</span><b>${val}</b></div>`;
         })
         .join("");
+      if (energy) rows=energyGroups.map(group=>{
+        const complete=group.members.every(({node})=>Number.isFinite(node.v[i]));
+        const total=group.members.reduce((sum,{node})=>sum+(Number.isFinite(node.v[i]) ? Math.abs(node.v[i]) : 0),0);
+        const assumed=group.members.some(({node})=>node.assumedZero?.[i]);
+        const heading=`<div class="r class-total"><span>${esc(group.label)} total</span><b>${complete ? total.toFixed(2)+" kWh" : "Unavailable (known: "+total.toFixed(2)+" kWh)"}${assumed ? " (includes assumed zero)" : ""}</b></div>`;
+        return heading+group.members.map(({node})=>`<div class="r contribution"><span><i class="chip" style="background:${node.posColor}"></i> ${esc(node.sourceLabel || node.label)}</span><b>${Number.isFinite(node.v[i]) ? Math.abs(node.v[i]).toFixed(2)+" kWh" : "Unavailable"}${node.assumedZero?.[i] ? " (includes assumed zero)" : ""}</b></div>`).join("");
+      }).join("");
       for (const node of socNodes) rows+=`<div class="r"><span><i class="chip soc" style="border-color:${node.posColor}"></i> ${esc(node.label)} SoC</span><b>${Number.isFinite(node.soc[i]) ? node.soc[i].toFixed(1)+"%" : "Unavailable"}</b></div>`;
       if (!energy && cfg.show_home) {
         rows += `<div class="r"><span><i class="chip home"></i> Home</span><b>${Number.isNaN(homeV[i]) ? "—" : fmtPower(homeV[i])}</b></div>`;

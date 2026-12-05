@@ -108,7 +108,7 @@ show_home: true
 
 ### Energy accounting
 
-Energy bars are grouped **side by side within each time bucket**, with a stable slot per series and each bar starting at zero. All bars show absolute energy magnitudes above zero; labels and colours identify import/export and charge/discharge. Missing or zero readings leave an empty slot; the power view retains its stacked traces. For dense ranges, choose larger energy buckets.
+Energy bars are grouped **side by side within each time bucket**, with a stable slot per class. Sources of the same class stack within their bar: all solar production, all battery discharges, all battery charges, grid imports, grid exports and household consumption. Opposite directions remain separate. All bars show absolute energy magnitudes above zero; labels and colours identify import/export and charge/discharge. Hover shows each class total followed by individual source contributions. A missing source marks its class total unavailable and shows the known subtotal; it is not silently treated as zero. Missing or zero classes leave an empty slot; the power view retains its stacked traces. For dense ranges, choose larger energy buckets.
 
 Energy bars read **changes in the Energy dashboard's energy counters**, requested in kWh. They do not integrate net mean power, or estimate solar-to-house/grid-to-battery allocations. Each configured solar source, grid and battery remains separate:
 

@@ -376,3 +376,28 @@ test("SoC history gaps do not invalidate power and can be hidden",async t=>{
  graph.setConfig({type:'custom:energy-power-graph-card',hours:1,show_soc:false});await flush();
  assert.equal(graph.shadowRoot.querySelector('.soc-tick'),null);assert.equal(graph._plotRight,12);
 });
+
+
+test("energy classes stack sources, separate directions, and report totals with contributions",async t=>{
+ const w=setup(t),graph=card(w,"graph",{hours:168,render_mode:"energy"});await flush();
+ const battery=graph._data.nodes.find(node=>node.kind==='battery' && node.direction==='discharge');
+ battery.sourceLabel='Solis';battery.v.fill(10);
+ graph._data.nodes.push({...battery,sourceLabel:'Tesla',label:'Tesla discharge',v:Float64Array.from(battery.v,()=>15)});
+ const solar=graph._data.nodes.find(node=>node.kind==='solar');
+ graph._data.nodes.push({...solar,sourceLabel:'Second solar',label:'Second solar production',v:Float64Array.from(solar.v)});
+ graph._render();
+ const bars=[...graph.shadowRoot.querySelectorAll('.energy-bar[data-bucket="0"][data-class="battery:discharge"]')];
+ assert.equal(bars.length,2);assert.equal(bars[0].getAttribute('x'),bars[1].getAttribute('x'));
+ assert.equal(Number(bars[1].dataset.stackBase),10);
+ assert.ok(Math.abs(Number(bars[1].getAttribute('y'))+Number(bars[1].getAttribute('height'))-Number(bars[0].getAttribute('y')))<0.02);
+ const charge=graph.shadowRoot.querySelector('.energy-bar[data-bucket="0"][data-class="battery:charge"]');
+ assert.notEqual(charge.getAttribute('x'),bars[0].getAttribute('x'));
+ assert.equal(graph.shadowRoot.querySelectorAll('.energy-bar[data-bucket="0"][data-class="solar:production"]').length,2);
+ graph.shadowRoot.querySelector('.hit').dispatchEvent(new w.MouseEvent('pointermove',{clientX:49,clientY:100}));
+ assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Battery discharge total25.00 kWh/);
+ assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Solis10.00 kWh/);
+ assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Tesla15.00 kWh/);
+ battery.v[0]=NaN;graph._render();
+ graph.shadowRoot.querySelector('.hit').dispatchEvent(new w.MouseEvent('pointermove',{clientX:49,clientY:100}));
+ assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Battery discharge totalUnavailable \(known: 15.00 kWh\)/);
+});
