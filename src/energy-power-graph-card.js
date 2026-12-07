@@ -1,3 +1,4 @@
+import { sourceKey, loadSavings, summarizeSavings } from "./energy-savings.js";
 import { historyMode, energyBuckets, energyConnections, bucketValues, discoverEnergyStarts, fillBeforeFirstData, discoverEnergyGaps, fillLongEnergyGaps } from "./energy-history.js";
 import { VERSION, timestampMs, localDayStart, registerCard, validateConfig } from "./helpers.js";
 
@@ -80,6 +81,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       refresh_minutes: 2,
       show_home: true,
       show_soc: true,
+      show_savings: true,
       date_picker: config.hours === undefined,
       render_mode: "auto",
       assume_zero_gap_hours: 24,
@@ -87,6 +89,12 @@ class EnergyPowerGraphCard extends HTMLElement {
       invert_battery: false,
       ...config,
     };
+    this._preferencesKey="better-energy-graph:"+JSON.stringify([config.visibility_key || "",config.title || "",config.collection_key || "energy_better_graph",config.hours || "calendar"]);
+    let saved={};try {saved=JSON.parse(localStorage.getItem(this._preferencesKey) || "{}");}catch {}
+    this._hidden=new Set(Array.isArray(saved.hidden) ? saved.hidden.filter(x=>typeof x==="string") : []);
+    this._investments=saved.costs && typeof saved.costs==="object" ? saved.costs : {};
+    this._savingsMethod=saved.method==="order" ? "order" : "marginal";
+    this._savingsOrder=Array.isArray(saved.order) ? saved.order.filter(x=>typeof x==="string") : [];
     this._data = null;
     this._range = null;
     this._mode = this._config.render_mode;
@@ -304,6 +312,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       const index=counts[node.kind] ??= new Map();
       if (!index.has(node.sourceIndex)) index.set(node.sourceIndex,index.size);
       node.idx=index.get(node.sourceIndex);
+      node.key=sourceKey(prefs.energy_sources[node.sourceIndex])+":"+node.direction;
       node.sourceLabel=node.label;
       node.label=`${node.label} ${node.direction}`;
       node.assumedZero=Uint8Array.from(buckets,(_,i)=>node.energyIds.some(id=>assumed[id][i]) ? 1 : 0);
@@ -314,11 +323,16 @@ class EnergyPowerGraphCard extends HTMLElement {
     if (this._config.show_home && !nodes.some(n=>n.kind==="home")) {
       const v=Float64Array.from(buckets,(_,i)=>nodes.every(n=>Number.isFinite(n.v[i])) ? -nodes.reduce((sum,n)=>sum+n.v[i],0) : NaN);
       const assumedZero=Uint8Array.from(buckets,(_,i)=>nodes.some(node=>node.assumedZero?.[i]) ? 1 : 0);
-      nodes.push({kind:"home",label:"Home (balance)",v,assumedZero,posColor:"var(--primary-text-color)",negColor:"var(--primary-text-color)"});
+      nodes.push({key:"home",kind:"home",label:"Home (balance)",v,assumedZero,posColor:"var(--primary-text-color)",negColor:"var(--primary-text-color)"});
     }
     const seen={};
     for (const node of nodes) {const name=node.label; seen[name]=(seen[name]||0)+1; if (seen[name]>1) node.label=`${name} ${seen[name]}`;}
-    this._data={times:buckets.map(b=>b.start),nodes,t0:range.start,tEnd:range.end,buckets,energy:true,period,availability:ids.map(id=>({id,...this._energyStartCache.get(id),gaps:(availability.gaps[id] || []).filter(g=>g.end>range.start && g.start<range.end).length,gapError:availability.error,assumedBuckets:[...assumed[id]].filter(Boolean).length}))};
+    let savings;
+    if (this._config.show_savings) {
+      try {savings=await loadSavings(this._hass,prefs,range);}catch(error){savings={error:"Cost data unavailable: "+(error?.message || error?.code || "request failed")};}
+      if(generation!==this._generation) return;
+    }
+    this._data={savings,times:buckets.map(b=>b.start),nodes,t0:range.start,tEnd:range.end,buckets,energy:true,period,availability:ids.map(id=>({id,...this._energyStartCache.get(id),gaps:(availability.gaps[id] || []).filter(g=>g.end>range.start && g.start<range.end).length,gapError:availability.error,assumedBuckets:[...assumed[id]].filter(Boolean).length}))};
     this._at=Date.now();
     this._render();
   }
@@ -329,13 +343,45 @@ class EnergyPowerGraphCard extends HTMLElement {
     return `<details class="availability-diagnostics" ${this._availabilityOpen ? "open" : ""}><summary>Energy data diagnostics · v${VERSION}</summary>${rows}<button type="button" class="refresh-availability">Refresh data checks</button></details>`;
   }
 
+  _visible(key) {return !this._hidden?.has(key);}
+  _seriesKey(node,energy=this._data?.energy) {return `${energy ? "energy" : "power"}:${node.key || node.label}`;}
+  _savePreferences() {
+    try {localStorage.setItem(this._preferencesKey,JSON.stringify({hidden:[...this._hidden],method:this._savingsMethod,order:this._savingsOrder,costs:this._investments}));}catch {}
+  }
+  _money(value) {return `${this._data?.savings?.currency || this._hass.config?.currency || "currency"} ${value.toFixed(2)}`;}
+  _savingsRows(start,end,controls=false) {
+    const data=this._data?.savings;
+    if(!data) return "";
+    const summary=summarizeSavings(data,start,end,this._savingsMethod,this._savingsOrder);
+    if(summary.error) return `<div class="history-note">${esc(summary.error)}</div>`;
+    if(!summary.covered) return `<div class="history-note">Savings unavailable: ${esc([...summary.reasons].join("; ") || "No completed hourly records")}</div>`;
+    const ordered=[...data.assets].sort((a,b)=>{
+      const rank=a=>{const i=this._savingsOrder.indexOf(a.key);return i<0 ? this._savingsOrder.length+data.assets.indexOf(a) : i;};return rank(a)-rank(b);
+    });
+    const rows=ordered.map((asset,rank)=>{
+      const value=summary.values[data.assets.indexOf(asset)];
+      const buttons=controls && this._savingsMethod==="order" ? `<button type="button" data-move="${esc(asset.key)}" data-step="-1" aria-label="Move ${esc(asset.label)} earlier" ${rank===0 ? "disabled" : ""}>↑</button><button type="button" data-move="${esc(asset.key)}" data-step="1" aria-label="Move ${esc(asset.label)} later" ${rank===ordered.length-1 ? "disabled" : ""}>↓</button>` : "";
+      const cost=Number(this._investments[asset.key]);
+      const payback=cost>0 && summary.covered>=24 && value>0 ? `At this period's average: ${(cost/(value/summary.covered*8760)).toFixed(1)} years simple payback` : cost>0 ? "Payback needs at least 24 covered hours and positive estimated savings" : "";
+      const investment=controls ? `<div class="investment"><label>Installed cost (${esc(data.currency || "currency")}) <input type="number" min="0" max="1000000000" step="any" aria-label="Installed cost for ${esc(asset.label)}" data-investment="${esc(asset.key)}" value="${cost>0 ? cost : ""}" placeholder="Optional"></label>${payback ? `<small>${esc(payback)} · extrapolation, not a forecast</small>` : ""}</div>` : "";
+      return `<div class="r saving-asset"><span>${buttons}${esc(asset.label)} <small>${asset.kind}</small></span><b>${esc(this._money(value))}</b></div>${investment}`;
+    }).join("");
+    return `<div class="history-note">${summary.complete ? "" : "Known subtotal only · "}${summary.covered.toFixed(0)} / ${summary.expected.toFixed(1)} hours covered${summary.fixed ? " · configured fixed tariff used" : ""}</div>${rows}<div class="r class-total"><span>Combined saving vs no solar/batteries</span><b>${esc(this._money(summary.total))}</b></div><div class="r"><span>Grid energy cost, covered hours</span><b>${esc(this._money(summary.actual))}</b></div>${summary.reasons.size ? `<div class="history-note">Excluded: ${esc([...summary.reasons].join("; "))}</div>` : ""}`;
+  }
+  _savingsPanel() {
+    if(!this._data?.energy || !this._config.show_savings) return "";
+    const data=this._data.savings;
+    const sources=data?.buy ? `<details class="history-note"><summary>Cost data sources</summary>${["buy","sell"].map(side=>`<div>${side==="buy" ? "Import" : "Export"}: energy ${esc(data[side].id || "not configured")}; cost ${esc(data[side].cost || "not configured")}; historical price ${esc(data[side].price || "not configured")}; configured fixed price ${typeof data[side].fixed==="number" ? esc(data[side].fixed) : "not configured"}</div>`).join("")}</details>` : "";
+    return `<details class="savings-panel" open><summary>Estimated savings · hourly replay</summary><label>Attribution <select aria-label="Savings attribution"><option value="marginal" ${this._savingsMethod==="marginal" ? "selected" : ""}>Marginal: remove each asset</option><option value="order" ${this._savingsMethod==="order" ? "selected" : ""}>Installation order: add each asset</option></select></label>${this._savingsRows(this._data.t0,this._data.tEnd,true)}<details class="history-note"><summary>Method and limitations</summary><div>${this._savingsMethod==="marginal" ? "Each asset is compared with the full system minus that asset. Individual marginal values are not additive." : "Use arrows to set installation order. Incremental values sum to the combined saving."} Other assets retain their recorded behaviour. No battery re-optimisation, degradation, fixed charges or opening/closing stored-energy valuation. Optional installed costs give a simple payback extrapolation, not lifetime savings or a forecast. Hourly average tariffs and net energy can miss within-hour timing. Financial estimates never use display-only assumed zeros. Hide/show affects plots only.</div></details>${sources}</details>`;
+  }
+
   // ---------- Energy settings -> nodes ----------
 
   _derive(prefs) {
     const out = [];
     for (const src of prefs.energy_sources || []) {
       if (!["solar", "battery", "grid"].includes(src.type)) continue;
-      out.push({ kind: src.type, name: src.name, terms: this._terms(src), socId:src.type === "battery" && typeof src.stat_soc === "string" ? src.stat_soc : undefined });
+      out.push({ key:sourceKey(src), kind: src.type, name: src.name, terms: this._terms(src), socId:src.type === "battery" && typeof src.stat_soc === "string" ? src.stat_soc : undefined });
     }
     return out;
   }
@@ -625,6 +671,17 @@ class EnergyPowerGraphCard extends HTMLElement {
       .tip{position:absolute;pointer-events:none;display:none;z-index:2;min-width:160px;padding:8px 10px;font-size:12px;
         background:var(--card-background-color,#fff);color:var(--primary-text-color);
         border:1px solid var(--divider-color);border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+      .series-toggle{display:inline-flex;align-items:center;gap:4px;cursor:pointer}
+      .series-toggle input{margin:0;width:14px;height:14px}
+      .savings-panel{font-size:12px;margin-top:12px;border-top:1px solid var(--divider-color);padding-top:10px}
+      .savings-panel .r{display:flex;justify-content:space-between;gap:12px;margin:6px 0}
+      .savings-panel select{max-width:100%}
+      .investment{font-size:11px;color:var(--secondary-text-color);margin-bottom:10px}
+      .investment input{width:90px;padding:3px}
+      .investment small{display:block;margin-top:3px}
+      .saving-asset button{padding:2px 6px;margin-right:3px}
+      .tip{max-width:calc(100% - 16px);max-height:85%;overflow:auto}
+      .tip .r{white-space:normal!important}
       .tip .t{color:var(--secondary-text-color);margin-bottom:4px}
       .tip .r{display:flex;align-items:center;gap:6px;justify-content:space-between;white-space:nowrap}
       .tip .class-total{margin-top:8px;border-top:1px solid var(--divider-color);padding-top:4px}
@@ -651,7 +708,9 @@ class EnergyPowerGraphCard extends HTMLElement {
 
   _render() {
     const cfg = this._config;
-    const { times, nodes, t0, energy=false, buckets } = this._data;
+    const { times, nodes:allNodes, t0, energy=false, buckets } = this._data;
+    const nodes=allNodes.filter(node=>this._visible(this._seriesKey(node,energy)));
+    const showHome=cfg.show_home && this._visible("power:home");
     const n = times.length;
 
     // stack layers
@@ -691,13 +750,13 @@ class EnergyPowerGraphCard extends HTMLElement {
     for (let i = 0; i < n; i++) {
       let s = 0;
       let any = false;
-      for (const nd of nodes) {
+      for (const nd of allNodes) {
         if (!Number.isNaN(nd.v[i])) {
           s += nd.v[i];
           any = true;
         }
       }
-      homeV[i] = any && nodes.every(nd => Number.isFinite(nd.v[i])) ? s : NaN;
+      homeV[i] = any && allNodes.every(nd => Number.isFinite(nd.v[i])) ? s : NaN;
     }
 
     const energyGroups=[];
@@ -720,7 +779,7 @@ class EnergyPowerGraphCard extends HTMLElement {
         if (runP[i] > maxPos) maxPos = runP[i];
         if (-runN[i] > maxNeg) maxNeg = -runN[i];
       }
-      if (!energy && cfg.show_home && homeV[i] > maxPos) maxPos = homeV[i];
+      if (!energy && showHome && homeV[i] > maxPos) maxPos = homeV[i];
     }
 
     const step = niceStep(maxPos + maxNeg,energy ? 0.1 : 100);
@@ -731,7 +790,7 @@ class EnergyPowerGraphCard extends HTMLElement {
     const W = 640;
     const H = 300;
     const L = 48;
-    const socNodes=!energy && cfg.show_soc ? nodes.filter(node=>node.soc) : [];
+    const socNodes=!energy && cfg.show_soc ? allNodes.filter(node=>node.soc && this._visible("soc:"+node.key)) : [];
     const Rm = socNodes.length ? 44 : 12;
     this._plotRight=Rm;
     const T = 12;
@@ -802,7 +861,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       hd += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(homeV[i]).toFixed(1)}`;
       pen = true;
     }
-    const homePath = !energy && cfg.show_home && hd ? `<path class="home" d="${hd}"></path>` : "";
+    const homePath = !energy && showHome && hd ? `<path class="home" d="${hd}"></path>` : "";
 
     // y grid / labels
     const big = !energy && Math.max(yMax, -yMin) >= 1000;
@@ -830,17 +889,17 @@ class EnergyPowerGraphCard extends HTMLElement {
       xTicks+=`<text class="tick time-tick" x="${px}" y="${H-8}" text-anchor="${j===0 ? "start" : j===tickCount-1 ? "end" : "middle"}">${esc(label)}</text>`;
     }
 
-    const legend = nodes
+    const legend = allNodes
       .map((nd) => {
         const chips =
           energy || nd.kind === "solar"
             ? `<i class="chip" style="background:${nd.posColor}"></i>`
             : `<i class="chip" style="background:${nd.posColor}"></i><i class="chip" style="background:${nd.negColor}"></i>`;
-        return `<span>${chips}${esc(nd.label)}</span>`;
+        return `<label class="series-toggle"><input type="checkbox" data-series-key="${esc(this._seriesKey(nd,energy))}" ${this._visible(this._seriesKey(nd,energy)) ? "checked" : ""}>${chips}${esc(nd.label)}</label>`;
       })
       .join("");
-    const socLegend=socNodes.map(node=>`<span><i class="chip soc" style="border-color:${node.posColor}"></i>${esc(node.label)} SoC</span>`).join("");
-    const homeLegend = !energy && cfg.show_home ? `<span><i class="chip home"></i>Home</span>` : "";
+    const socLegend=(!energy && cfg.show_soc ? allNodes.filter(node=>node.soc) : []).map(node=>`<label class="series-toggle"><input type="checkbox" data-series-key="${esc("soc:"+node.key)}" ${this._visible("soc:"+node.key) ? "checked" : ""}><i class="chip soc" style="border-color:${node.posColor}"></i>${esc(node.label)} SoC</label>`).join("");
+    const homeLegend = !energy && cfg.show_home ? `<label class="series-toggle"><input type="checkbox" data-series-key="power:home" ${showHome ? "checked" : ""}><i class="chip home"></i>Home</label>` : "";
 
     const title = cfg.title ? `<div class="hdr">${esc(cfg.title)}</div>` : "";
     this._setBody(`${this._style()}<ha-card>${title}${this._toolbar()}
@@ -852,8 +911,23 @@ class EnergyPowerGraphCard extends HTMLElement {
         </svg>
         <div class="tip"></div>
       </div>
-      <div class="legend">${legend}${homeLegend}${socLegend}</div>${energy && nodes.some(nd=>nd.assumedZero?.some(Boolean)) ? '<div class="history-note assumed-zero-note">Source gaps before first data, or prolonged gaps meeting the configured duration, are assumed zero. See Energy data diagnostics. Home totals include this assumption.</div>' : ""}${energy ? '<div class="history-note">Recorded energy counters · no source allocation. Home (balance), when shown, includes losses and measurement differences. Shorter gaps remain unavailable; hover to check availability.</div>' : ""}${this._availabilityDiagnostics()}</ha-card>`);
+      <div class="legend">${legend}${homeLegend}${socLegend}</div>${energy && nodes.some(nd=>nd.assumedZero?.some(Boolean)) ? '<div class="history-note assumed-zero-note">Source gaps before first data, or prolonged gaps meeting the configured duration, are assumed zero. See Energy data diagnostics. Home totals include this assumption.</div>' : ""}${energy ? '<div class="history-note">Recorded energy counters · no source allocation. Home (balance), when shown, includes losses and measurement differences. Shorter gaps remain unavailable; hover to check availability.</div>' : ""}${this._savingsPanel()}${this._availabilityDiagnostics()}</ha-card>`);
     this._wireToolbar();
+    for(const input of this.shadowRoot.querySelectorAll("[data-series-key]")) input.addEventListener("change",()=>{
+      const key=input.dataset.seriesKey;if(input.checked)this._hidden.delete(key);else this._hidden.add(key);
+      this._energyRange=null;this._savePreferences();this._render();
+    });
+    this.shadowRoot.querySelector('[aria-label="Savings attribution"]')?.addEventListener("change",event=>{this._savingsMethod=event.target.value;this._savePreferences();this._render();});
+    for(const input of this.shadowRoot.querySelectorAll("[data-investment]")) input.addEventListener("change",()=>{
+      if(!input.checkValidity()) {input.reportValidity();return;}
+      this._investments[input.dataset.investment]=Number(input.value);this._savePreferences();this._render();
+    });
+    for(const button of this.shadowRoot.querySelectorAll("[data-move]")) button.addEventListener("click",()=>{
+      const assets=this._data.savings.assets.map(a=>a.key);
+      const order=[...new Set([...this._savingsOrder.filter(key=>assets.includes(key)),...assets])];
+      const index=order.indexOf(button.dataset.move),next=index+Number(button.dataset.step);
+      if(next>=0 && next<order.length){[order[index],order[next]]=[order[next],order[index]];this._savingsOrder=order;this._savePreferences();this._render();}
+    });
     const diagnostics=this.shadowRoot.querySelector(".availability-diagnostics");
     diagnostics?.addEventListener("toggle",()=>{this._availabilityOpen=diagnostics.open;});
     this.shadowRoot.querySelector(".refresh-availability")?.addEventListener("click",()=>{this._energyStartCache?.clear();this._generation++;this._loading=false;this._load();});
@@ -894,9 +968,10 @@ class EnergyPowerGraphCard extends HTMLElement {
         return heading+group.members.map(({node})=>`<div class="r contribution"><span><i class="chip" style="background:${node.posColor}"></i> ${esc(node.sourceLabel || node.label)}</span><b>${Number.isFinite(node.v[i]) ? Math.abs(node.v[i]).toFixed(2)+" kWh" : "Unavailable"}${node.assumedZero?.[i] ? " (includes assumed zero)" : ""}</b></div>`).join("");
       }).join("");
       for (const node of socNodes) rows+=`<div class="r"><span><i class="chip soc" style="border-color:${node.posColor}"></i> ${esc(node.label)} SoC</span><b>${Number.isFinite(node.soc[i]) ? node.soc[i].toFixed(1)+"%" : "Unavailable"}</b></div>`;
-      if (!energy && cfg.show_home) {
+      if (!energy && showHome) {
         rows += `<div class="r"><span><i class="chip home"></i> Home</span><b>${Number.isNaN(homeV[i]) ? "—" : fmtPower(homeV[i])}</b></div>`;
       }
+      if(energy && cfg.show_savings) rows+=`<div class="t">Estimated ${this._savingsMethod=== "order" ? "incremental" : "marginal"} savings</div>${this._savingsRows(buckets[i].start,buckets[i].end)}`;
       tip.innerHTML = `<div class="t">${esc(this._fmtTime(times[i])+(energy ? " – "+this._fmtTime(buckets[i].end) : ""))}</div>${rows}`;
       tip.style.display = "block";
       const wr = wrap.getBoundingClientRect();
@@ -1213,6 +1288,8 @@ registerCard("energy-power-graph-card", EnergyPowerGraphCard, "Better Energy: Po
           }
         }
 
+        if (!this._visible(this._seriesKey(nd,false))) continue;
+
         // Coverage is based on all valid samples.
         const coverage = integrate(
           nd.v, start, end
@@ -1267,7 +1344,7 @@ registerCard("energy-power-graph-card", EnergyPowerGraphCard, "Better Energy: Po
         }
       }
 
-      if (this._config.show_home) {
+      if (this._config.show_home && this._visible("power:home")) {
         for (let i = 0; i < n; i++) {
           if (homeCoverage[i] !== nodes.length) {
             homeValues[i] = NaN;

@@ -19,11 +19,12 @@ export function mockHass(prefs = preferences(), hooks = {}) {
     "sensor.battery_charge_energy": state(12, "kWh", "Charged", "energy"),
   };
   return {
-    states, entities: {}, config: { time_zone: "Australia/Sydney" }, requests,
+    states, entities: {}, config: { time_zone: "Australia/Sydney", currency: "AUD" }, requests,
     async callWS(message) {
       requests.push(message);
       if (hooks[message.type]) return hooks[message.type](message);
       if (message.type === "energy/get_prefs") return prefs;
+      if (message.type === "energy/info") return {cost_sensors:{}};
       if (message.type === "recorder/statistics_during_period") {
         const start = Date.parse(message.start_time);
         if (message.types?.includes("sum")) {

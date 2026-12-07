@@ -401,3 +401,50 @@ test("energy classes stack sources, separate directions, and report totals with 
  graph.shadowRoot.querySelector('.hit').dispatchEvent(new w.MouseEvent('pointermove',{clientX:49,clientY:100}));
  assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Battery discharge totalUnavailable \(known: 15.00 kWh\)/);
 });
+
+
+test("series checkboxes persist and never change stored energy or home accounting",async t=>{
+ const w=setup(t),hass=mockHass(),graph=card(w,"graph",{hours:168,render_mode:"energy"},hass);await flush();
+ const values=graph._data.nodes.find(node=>node.kind==='home').v.slice();
+ const checkbox=[...graph.shadowRoot.querySelectorAll('[data-series-key]')].find(input=>input.dataset.seriesKey.includes('solar'));
+ const key=checkbox.dataset.seriesKey;checkbox.checked=false;checkbox.dispatchEvent(new w.Event('change'));
+ assert.equal(graph.shadowRoot.querySelectorAll('.energy-bar[data-class="solar:production"]').length,0);
+ assert.deepEqual([...graph._data.nodes.find(node=>node.kind==='home').v],[...values]);
+ assert.equal(graph.shadowRoot.querySelector(`[data-series-key="${key}"]`).checked,false);
+ const second=card(w,"graph",{hours:168,render_mode:"energy"},hass);await flush();
+ assert.equal(second.shadowRoot.querySelector(`[data-series-key="${key}"]`).checked,false);
+ second.shadowRoot.querySelector(`[data-series-key="${key}"]`).click();
+ assert.ok(second.shadowRoot.querySelector('.energy-bar[data-class="solar:production"]'));
+});
+
+test("power and SoC visibility can be toggled independently without changing home balance",async t=>{
+ const w=setup(t),graph=card(w,"graph",{hours:6});await flush();
+ const home=graph.shadowRoot.querySelector('.home').getAttribute('d');
+ const checkbox=[...graph.shadowRoot.querySelectorAll('[data-series-key]')].find(input=>input.dataset.seriesKey.startsWith('power:solar'));
+ checkbox.click();assert.equal(graph.shadowRoot.querySelector('.home').getAttribute('d'),home);
+ assert.equal(graph.shadowRoot.querySelectorAll('.soc-line').length,1);
+ graph.shadowRoot.querySelector('[data-series-key^="soc:"]').click();assert.equal(graph.shadowRoot.querySelectorAll('.soc-line').length,0);
+ graph.shadowRoot.querySelector('[data-series-key="power:home"]').click();assert.equal(graph.shadowRoot.querySelectorAll('path.home').length,0);
+});
+
+test("savings panel provides ordered attribution, hover values and optional payback inputs",async t=>{
+ const w=setup(t),prefs=preferences();Object.assign(prefs.energy_sources[1],{number_energy_price:0.4,number_energy_price_export:0.1});
+ const graph=card(w,"graph",{hours:168,render_mode:"energy"},mockHass(prefs));await flush();
+ assert.ok(graph.shadowRoot.querySelector('.saving-asset'));
+ assert.match(graph.shadowRoot.querySelector('.savings-panel').textContent,/Known subtotal only/);
+ const selector=graph.shadowRoot.querySelector('[aria-label="Savings attribution"]');selector.value='order';selector.dispatchEvent(new w.Event('change'));
+ assert.ok(graph.shadowRoot.querySelector('[data-move]'));
+ const cost=graph.shadowRoot.querySelector('[data-investment]');cost.value='5000';cost.dispatchEvent(new w.Event('change'));
+ assert.equal(graph.shadowRoot.querySelector('[data-investment]').value,'5000');
+ graph.shadowRoot.querySelector('.hit').dispatchEvent(new w.MouseEvent('pointermove',{clientX:200,clientY:100}));
+ assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Estimated incremental savings/);
+});
+
+
+test("disabling savings prevents financial lookups and hides money hover details",async t=>{
+ const w=setup(t),hass=mockHass(),graph=card(w,"graph",{hours:168,render_mode:"energy",show_savings:false},hass);await flush();
+ assert.equal(hass.requests.some(m=>m.type==='energy/info'),false);
+ assert.equal(graph.shadowRoot.querySelector('.savings-panel'),null);
+ graph.shadowRoot.querySelector('.hit').dispatchEvent(new w.MouseEvent('pointermove',{clientX:200,clientY:100}));
+ assert.doesNotMatch(graph.shadowRoot.querySelector('.tip').textContent,/Estimated marginal savings/);
+});

@@ -1,0 +1,92 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {savingsSources,replayHour,valueHour,summarizeSavings,loadSavings,hourlyPriceHistory} from "../src/energy-savings.js";
+
+const prefs=()=>({energy_sources:[
+ {type:"grid",stat_energy_from:"import",stat_energy_to:"export",stat_cost:"cost",stat_compensation:"income",number_energy_price:0.4,number_energy_price_export:0.1},
+ {type:"solar",name:"Roof",stat_energy_from:"pv"},
+ {type:"battery",name:"Leaf",stat_energy_from:"leaf_out",stat_energy_to:"leaf_in"},
+ {type:"battery",name:"Tesla",stat_energy_from:"tesla_out",stat_energy_to:"tesla_in"},
+]});
+function hour(values={},start=0) {
+ const model=savingsSources(prefs());
+ const readings={import:0,export:2,cost:0,income:0.2,pv:5,leaf_out:0,leaf_in:1,tesla_out:0,tesla_in:1,...values};
+ const stats=Object.fromEntries(Object.entries(readings).map(([id,change])=>[id,[{start,change}]]));
+ return {model,stats,result:replayHour(model,stats,start)};
+}
+const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,`${a} != ${b}`);
+
+test("marginal benefits are not additive while ordered increments telescope",()=>{
+ const {result}=hour();
+ const marginal=valueHour(result,[0,1,2],"marginal");
+ close(marginal.values[0],1.4);close(marginal.values[1],-0.1);close(marginal.values[2],-0.1);close(marginal.total,0.6);
+ assert.notEqual(marginal.values.reduce((a,b)=>a+b,0),marginal.total);
+ for(const order of [[0,1,2],[1,2,0],[2,0,1]]) {
+  const incremental=valueHour(result,order,"order");close(incremental.values.reduce((a,b)=>a+b,0),incremental.total);
+ }
+ assert.notEqual(valueHour(result,[0,1,2],"order").values[0],valueHour(result,[1,2,0],"order").values[0]);
+});
+
+test("recorded costs derive interval prices and retain negative wholesale costs",()=>{
+ const {result}=hour({import:2,export:0,cost:-0.6,income:0,pv:1,leaf_in:0,tesla_in:0});
+ close(result.buy,-0.3);close(result.actual,-0.6);
+ const valued=valueHour(result,[0,1,2],"marginal");close(valued.values[0],-0.3);
+ const negativeExport=hour({income:-0.2});close(negativeExport.result.sell,-0.1);close(negativeExport.result.actual,0.2);
+});
+
+test("missing unused-direction tariff stays unknown when a counterfactual requires it",()=>{
+ const p=prefs();p.energy_sources[0].number_energy_price=null;
+ const {stats}=hour();
+ const result=valueHour(replayHour(savingsSources(p),stats,0),[0,1,2],"marginal");
+ assert.match(result.error,/Missing historical tariff/);
+});
+
+test("missing asset data is never assumed zero for financial reporting",()=>{
+ const {model,stats}=hour();delete stats.pv;
+ assert.match(replayHour(model,stats,0).error,/Missing asset energy/);
+});
+
+test("gross import/export preserves observed bill; replay changes net costs only",()=>{
+ const {result}=hour({import:2,export:1,cost:0.8,income:0.1});
+ close(result.actual,0.7);close(result.modeled,0.4);
+ const value=valueHour(result,[0,1,2],"order");close(value.values.reduce((a,b)=>a+b,0),value.total);
+});
+
+test("legacy grid flow config and generated Energy cost sensors are discovered",()=>{
+ const modern=prefs();modern.energy_sources[0].flow_from=[];modern.energy_sources[0].flow_to=[];assert.equal(savingsSources(modern).buy.id,"import");
+ const model=savingsSources({energy_sources:[{type:"grid",flow_from:[{stat_energy_from:"imp",entity_energy_price:"price"}],flow_to:[{stat_energy_to:"exp",stat_compensation:"earn"}]},{type:"solar",stat_energy_from:"pv"}]},{cost_sensors:{imp:"generated_cost"}});
+ assert.equal(model.buy.cost,"generated_cost");assert.equal(model.buy.price,"price");assert.equal(model.sell.cost,"earn");
+});
+
+test("coverage excludes partial/missing hours and cannot imply a complete period",()=>{
+ const {model,result}=hour();
+ const data={...model,start:0,end:7200000,hours:[result,{start:3600000,error:"Missing energy"}]};
+ const total=summarizeSavings(data,0,7200000);assert.equal(total.covered,1);assert.equal(total.complete,false);assert.equal(total.expected,2);
+ assert.ok(total.reasons.has("Missing energy"));
+ const partial=summarizeSavings(data,60000,3600000);assert.equal(partial.covered,0);assert.ok(partial.reasons.has("Partial hour excluded"));
+});
+
+test("load uses historical hourly statistics and handles cents price units without live-price fallback",async()=>{
+ const p=prefs();p.energy_sources[0].number_energy_price=null;p.energy_sources[0].entity_energy_price="tariff";
+ const {stats}=hour();stats.tariff=[{start:0,mean:40}];
+ const requests=[];const hass={config:{currency:"AUD"},states:{tariff:{state:"9999",attributes:{unit_of_measurement:"c/kWh"}}},callWS:async message=>{requests.push(message);return message.type==="energy/info" ? {} : stats;}};
+ const data=await loadSavings(hass,p,{start:0,end:3600000});close(data.hours[0].buy,0.4);
+ assert.equal(data.currency,"AUD");assert.equal(requests[1].period,"hour");
+ assert.equal(valueHour(data.hours[0],[0,1,2],"marginal").error,undefined);
+ const tooLong=await loadSavings(hass,p,{start:0,end:368*86400000});assert.match(tooLong.error,/one year/);
+});
+
+
+test("raw price history is time weighted and never fills unknown spans or looks ahead",()=>{
+ const rows=[{lu:0,s:"0.2"},{lu:1800,s:"0.6"},{lu:3600,s:"unavailable"},{lu:5400,s:"0.4"},{lu:7200,s:"0.1"}];
+ const hours=hourlyPriceHistory(rows,0,10800000);
+ close(hours.get(0).mean,0.4);assert.equal(hours.has(3600000),false);close(hours.get(7200000).mean,0.1);
+ assert.equal(hourlyPriceHistory([{lu:1800,s:"0.4"}],0,3600000).size,0);
+});
+
+test("partial financial support and disabling financial requests do not fabricate prices",async()=>{
+ const p=prefs();p.energy_sources[0].entity_energy_price="price";p.energy_sources[0].number_energy_price=null;
+ const {stats}=hour();const requests=[];
+ const data=await loadSavings({config:{},callWS:async message=>{requests.push(message);return message.type==='energy/info' ? {} : message.type==='history/history_during_period' ? {price:[{lu:0,s:'0.4'}]} : stats;}},p,{start:0,end:3600000});
+ close(data.hours[0].buy,0.4);assert.ok(requests.some(m=>m.type==='history/history_during_period'));
+});

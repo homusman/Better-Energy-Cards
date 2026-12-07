@@ -16,9 +16,10 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewp
 customElements.define('ha-card',class extends HTMLElement{constructor(){super();this.attachShadow({mode:'open'}).innerHTML='<style>:host{display:block;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:16px;box-sizing:border-box}</style><slot></slot>';}});
 customElements.define('ha-icon',class extends HTMLElement{connectedCallback(){this.textContent=({'mdi:solar-power':'☀','mdi:transmission-tower':'↕','mdi:battery-high':'▰','mdi:home':'⌂'})[this.getAttribute('icon')]||'';this.style.fontSize='28px';}});
 </script><script src="/better-energy-cards.js"></script><script type="module">
-import {mockHass} from '/fixtures.mjs';
+import {mockHass,preferences} from '/fixtures.mjs';
 if(location.search.includes('dark'))document.body.classList.add('dark');
-window.demoHass=mockHass();
+const demoPreferences=preferences();Object.assign(demoPreferences.energy_sources[1],{number_energy_price:0.4,number_energy_price_export:0.1});
+window.demoHass=mockHass(demoPreferences);
 // Stand-in only for HA's native picker/collection shell; the real card loads HA's own UI.
 const listeners=new Set();
 const collection={start:new Date('2026-11-01T13:00:00Z'),end:new Date('2026-11-08T12:59:59.999Z'),subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);}};
@@ -61,6 +62,12 @@ try {
   assert.equal(await page.locator('energy-power-flow-card [data-k="soc"] text').textContent(), "64%");
   assert.equal(await page.locator("energy-power-graph-card .soc-line").count(),1);
   assert.equal(await page.locator("energy-power-graph-card .soc-tick").count(),5);
+  const solarToggle=page.locator('energy-power-graph-card input[data-series-key^="power:solar"]');
+  await solarToggle.uncheck();assert.equal(await solarToggle.isChecked(),false);
+  await solarToggle.check();
+  await page.locator('energy-power-graph-card input[data-series-key^="soc:"]').uncheck();
+  assert.equal(await page.locator('energy-power-graph-card .soc-line').count(),0);
+  await page.locator('energy-power-graph-card input[data-series-key^="soc:"]').check();
   await mkdir("docs", { recursive: true });
   await page.screenshot({ path: "docs/preview-light.png", fullPage: true });
   await page.evaluate(() => document.body.classList.add("dark"));
@@ -84,6 +91,14 @@ try {
   assert.equal(await page.evaluate(()=>document.querySelector('energy-power-graph-card')._data.period),"day");
   assert.equal(await page.locator("energy-power-graph-card .soc-line").count(),0);
   assert.ok(await page.locator("energy-power-graph-card .energy-bar").evaluateAll(bars=>bars.every(bar=>Number(bar.dataset.value)>0)));
+  await page.waitForSelector('energy-power-graph-card .saving-asset');
+  await page.locator('energy-power-graph-card select[aria-label="Savings attribution"]').selectOption('order');
+  await page.locator('energy-power-graph-card [data-move][data-step="-1"]:enabled').first().click();
+  await page.locator('energy-power-graph-card [data-investment]').first().fill('5000');
+  await page.locator('energy-power-graph-card [data-investment]').first().dispatchEvent('change');
+  await page.locator('energy-power-graph-card input[data-series-key^="energy:solar"]').uncheck();
+  assert.equal(await page.locator('energy-power-graph-card .energy-bar[data-class="solar:production"]').count(),0);
+  await page.locator('energy-power-graph-card input[data-series-key^="energy:solar"]').check();
   await page.screenshot({path:"docs/preview-energy.png",fullPage:true});
   await page.evaluate(()=>window.setHistoryDays(365));
   await page.waitForFunction(()=>document.querySelector('energy-power-graph-card')._data?.period==='month');
