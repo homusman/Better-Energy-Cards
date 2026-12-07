@@ -41,7 +41,7 @@ test("missing unused-direction tariff stays unknown when a counterfactual requir
  assert.match(result.error,/Missing historical tariff/);
 });
 
-test("missing asset data is never assumed zero for financial reporting",()=>{
+test("missing asset data outside the configured zero policy stays unknown",()=>{
  const {model,stats}=hour();delete stats.pv;
  assert.match(replayHour(model,stats,0).error,/Missing asset energy/);
 });
@@ -89,4 +89,20 @@ test("partial financial support and disabling financial requests do not fabricat
  const {stats}=hour();const requests=[];
  const data=await loadSavings({config:{},callWS:async message=>{requests.push(message);return message.type==='energy/info' ? {} : message.type==='history/history_during_period' ? {price:[{lu:0,s:'0.4'}]} : stats;}},p,{start:0,end:3600000});
  close(data.hours[0].buy,0.4);assert.ok(requests.some(m=>m.type==='history/history_during_period'));
+});
+
+
+test("pre-first-data and long-gap energy zero assumptions also restore financial coverage",async()=>{
+ const p=prefs();p.energy_sources.push({type:"solar",name:"New Solis PV",stat_energy_from:"new_pv"});
+ const {stats}=hour();
+ const hass={config:{currency:'AUD'},callWS:async message=>message.type==='energy/info' ? {} : stats};
+ const unknown=await loadSavings(hass,p,{start:0,end:3600000});assert.match(unknown.hours[0].error,/Missing asset/);
+ const pre=await loadSavings(hass,p,{start:0,end:3600000},{starts:{new_pv:7200000}});
+ assert.equal(pre.hours[0].assets.at(-1),0);assert.deepEqual(pre.hours[0].assumed,['new_pv']);
+ const summary=summarizeSavings(pre,0,3600000);assert.equal(summary.covered,1);assert.equal(summary.assumedHours,1);assert.ok(summary.assumed.has('new_pv'));
+ const long=await loadSavings(hass,p,{start:0,end:3600000},{gaps:{new_pv:[{start:0,end:86400000}]}});
+ assert.equal(summarizeSavings(long,0,3600000).covered,1);
+ stats.new_pv=[{start:0,change:0.5}];
+ const measured=await loadSavings(hass,p,{start:0,end:3600000},{starts:{new_pv:7200000}});
+ assert.equal(measured.hours[0].assets.at(-1),0.5);
 });

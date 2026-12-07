@@ -365,7 +365,7 @@ test("power graph derives every battery SoC from Energy settings and keeps the a
  assert.equal(graph.shadowRoot.querySelectorAll('.soc-line').length,2);
  assert.deepEqual([...graph.shadowRoot.querySelectorAll('.soc-tick')].map(node=>node.textContent),['0','25','50','75','100']);
  assert.ok(hass.requests.some(request=>request.statistic_ids?.includes('sensor.battery_soc')));
- assert.match(graph.shadowRoot.textContent,/Second battery SoC/);
+ assert.match(graph.shadowRoot.querySelector('[data-kind="soc"]').textContent,/Second battery/);
 });
 
 test("SoC history gaps do not invalidate power and can be hidden",async t=>{
@@ -447,4 +447,29 @@ test("disabling savings prevents financial lookups and hides money hover details
  assert.equal(graph.shadowRoot.querySelector('.savings-panel'),null);
  graph.shadowRoot.querySelector('.hit').dispatchEvent(new w.MouseEvent('pointermove',{clientX:200,clientY:100}));
  assert.doesNotMatch(graph.shadowRoot.querySelector('.tip').textContent,/Estimated marginal savings/);
+});
+
+
+test("type visibility controls select all children and show partial selection",async t=>{
+ const w=setup(t),prefs=preferences();prefs.energy_sources.push({...prefs.energy_sources[0],name:'Second solar',stat_energy_from:'sensor.second_pv'});
+ const graph=card(w,"graph",{hours:168,render_mode:'energy'},mockHass(prefs));await flush();
+ const group=()=>graph.shadowRoot.querySelector('[data-series-group="solar"]');
+ const children=()=>[...group().closest('.visibility-group').querySelectorAll('[data-series-key]')];
+ assert.equal(children().length,2);children()[0].click();assert.equal(group().indeterminate,true);
+ group().click();assert.ok(children().every(input=>input.checked));
+ group().click();assert.ok(children().every(input=>!input.checked));
+ assert.equal(graph.shadowRoot.querySelectorAll('.energy-bar[data-class="solar:production"]').length,0);
+ assert.ok(graph.shadowRoot.querySelector('.energy-bar[data-class="battery:discharge"]'));
+});
+
+test("hover uses adjacent energy and savings columns and stays open when entering the panel",async t=>{
+ const w=setup(t),prefs=preferences();Object.assign(prefs.energy_sources[1],{number_energy_price:0.4,number_energy_price_export:0.1});
+ const graph=card(w,'graph',{hours:168,render_mode:'energy'},mockHass(prefs));await flush();
+ const hit=graph.shadowRoot.querySelector('.hit'),tip=graph.shadowRoot.querySelector('.tip');
+ hit.dispatchEvent(new w.MouseEvent('pointermove',{clientX:200,clientY:100}));
+ assert.ok(tip.querySelector('.hover-energy'));assert.ok(tip.querySelector('.hover-savings'));
+ hit.dispatchEvent(new w.MouseEvent('pointerleave',{relatedTarget:tip}));
+ tip.dispatchEvent(new w.MouseEvent('pointerenter'));
+ await new Promise(resolve=>setTimeout(resolve,300));assert.equal(tip.style.display,'block');
+ tip.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape'}));assert.equal(tip.style.display,'none');
 });

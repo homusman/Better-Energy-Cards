@@ -1,13 +1,9 @@
-# Better Energy Cards 0.3.0 - series visibility and estimated savings
+# Better Energy Cards 0.3.1 - compact hover details and shared zero assumptions
 
-- Legend checkboxes show/hide individual series in Power and Energy, including Home and battery SoC. Browser-local preferences survive page changes. Hiding a source never changes household accounting or savings.
-- Energy view reads Energy dashboard cost/compensation statistics and historical price data for **hourly savings replay**, both for the selected range and on bucket hover.
-- **Marginal** compares the existing system with each asset removed, including separate solar sources and separate batteries. These contributions are not additive.
-- **Installation order** lets you reorder assets and allocates incremental contributions that sum to the combined saving versus no solar/batteries.
-- Optional installed costs show simple payback extrapolated from the covered period (minimum 24 hours, positive savings). No lifetime/forecast claim.
+- Savings now uses the graph's existing assumed-zero policy for energy before first data and prolonged outages. This restores earlier savings when a newly monitored solar source, such as Solis PV, was not yet producing recorded energy. Assumed inputs and covered hours are flagged. Real recorded values stay intact; short/unknown gaps and unavailable tariffs remain unknown.
+- Hover details place energy and savings in adjacent columns. The panel accepts pointer input, scrolling and keyboard focus without disappearing as you enter it. Escape closes it.
+- Visibility controls are grouped by Solar, Battery, Grid, Home and Battery SoC. Each row has a select/deselect-all checkbox and the individual series to its right. Mixed selections show a partial check; existing browser-local choices are preserved.
 
-These are fixed-dispatch historical estimates: other assets keep their recorded behaviour. They do not re-optimise batteries, enforce alternative SoC constraints, value boundary stored energy, or include degradation/fixed charges. Hourly netting and average tariffs miss within-hour timing. Missing data and required tariffs exclude hours with explicit coverage; display-only assumed zeros are not used for money. A configured fixed tariff may fill an otherwise unknown rate and is flagged. Live prices are never applied retrospectively.
+The marginal and installation-order replay methods are unchanged. Zero assumptions are a display/estimation policy, not proof that a source was physically absent: an unrecorded real contribution can bias savings. No prices are invented and no Home Assistant configuration or Recorder data is changed.
 
-Savings supports one grid connection, one import and at most one export tariff, completed hourly statistics and ranges up to 367 days. Graphs still work when savings data is unavailable. Preferences and investment values are local to this browser. Disable Show estimated savings in energy view to skip financial queries.
-
-Update through HACS and reload the frontend. No production Home Assistant settings, sensors or inverter commands were changed. See README for equations, attribution examples and limitations. Automated browser previews use synthetic data.
+Update through HACS and reload the frontend. Automated browser tests use synthetic data; no live installation has been changed.

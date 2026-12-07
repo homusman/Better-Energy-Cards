@@ -1,4 +1,4 @@
-import { energyConnections } from "./energy-history.js";
+import { energyConnections, bucketValues, fillBeforeFirstData, fillLongEnergyGaps } from "./energy-history.js";
 
 export const assetKey = node => `${node.kind}:${[...(node.energyIds || [])].sort().join("|")}`;
 export const sourceKey = source => `${source.type}:${[source.stat_energy_from,source.stat_energy_to,source.stat_energy_from_grid,source.stat_energy_from_solar,source.stat_energy_to_home,source.stat_energy_to_grid,...(source.flow_from || []).map(flow=>flow.stat_energy_from),...(source.flow_to || []).map(flow=>flow.stat_energy_to),...(!source.stat_energy_from && !source.stat_energy_to ? [source.power_config?.stat_rate,source.power_config?.stat_rate_from,source.power_config?.stat_rate_to] : [])].filter(Boolean).sort().join("|") || source.name || "unnamed"}`;
@@ -43,15 +43,15 @@ export function replayHour(model, stats, start) {
   const assets=model.assets.map(asset=>asset.terms.reduce((sum,term)=>sum+term.sign*term.energyIds.reduce((s,id)=>{
     const value=change(stats,id,start);return s+(Number.isFinite(value) && value>=0 ? value : NaN);
   },0),0));
-  if (!assets.every(Number.isFinite)) return {start,error:"Missing asset energy (display zero assumptions are not used for savings)"};
+  if (!assets.every(Number.isFinite)) return {start,error:"Missing asset energy outside the assumed-zero policy"};
   const buy=rate(stats,model.buy,incoming,start),sell=rate(stats,model.sell,outgoing,start);
   const net=incoming-outgoing;
   if(net+assets.reduce((a,b)=>a+b,0)<-1e-6) return {start,error:"Inconsistent energy balance: inferred household consumption is negative"};
   const modeled=bill(net,buy.value,sell.value);
   // Preserve measured bill, including simultaneous gross import/export; model only the counterfactual delta.
   const importCost=change(stats,model.buy.cost,start),exportIncome=change(stats,model.sell.cost,start);
-  const actual=(incoming===0 ? 0 : Number.isFinite(importCost) && model.buy.cost ? importCost : incoming*buy.value)
-    -(outgoing===0 ? 0 : Number.isFinite(exportIncome) && model.sell.cost ? exportIncome : outgoing*sell.value);
+  const actual=(Number.isFinite(importCost) && model.buy.cost ? importCost : incoming===0 ? 0 : incoming*buy.value)
+    -(Number.isFinite(exportIncome) && model.sell.cost ? exportIncome : outgoing===0 ? 0 : outgoing*sell.value);
   const without=assets.map(value=>bill(net+value,buy.value,sell.value));
   const baseline=bill(net+assets.reduce((a,b)=>a+b,0),buy.value,sell.value);
   return {start,net,assets,buy:buy.value,sell:sell.value,actual,modeled,without,baseline,fixed:buy.fixed || sell.fixed};
@@ -90,7 +90,7 @@ export function hourlyPriceHistory(rows,start,end) {
   return result;
 }
 
-export async function loadSavings(hass,prefs,range) {
+export async function loadSavings(hass,prefs,range,policy={}) {
   if (range.end-range.start>367*86400000) return {error:"Select a range of at most one year for hourly savings replay."};
   const info=await hass.callWS({type:"energy/info"});
   const model=savingsSources(prefs,info);
@@ -103,6 +103,22 @@ export async function loadSavings(hass,prefs,range) {
   const ids=[...new Set([...model.assets.flatMap(a=>a.terms.flatMap(t=>t.energyIds)),...[model.buy,model.sell].flatMap(t=>[t.id,t.cost,t.price])].filter(Boolean))];
   const stats=await hass.callWS({type:"recorder/statistics_during_period",statistic_ids:ids,start_time:new Date(first).toISOString(),end_time:new Date(last).toISOString(),period:"hour",types:["change","mean"],units:{energy:"kWh"}});
   const indexed=Object.fromEntries(Object.entries(stats).map(([id,rows])=>[id,new Map(rows.map(row=>[time(row.start),row]))]));
+  const hourlyBuckets=[];
+  for(let start=first;start<last;start+=3600000) hourlyBuckets.push({start,end:start+3600000});
+  const assumedByHour=new Map();
+  const energyIds=[...new Set([...model.assets.flatMap(a=>a.terms.flatMap(t=>t.energyIds)),model.buy.id,model.sell.id].filter(Boolean))];
+  for(const id of energyIds) {
+    const values=bucketValues(stats[id],hourlyBuckets);
+    const before=fillBeforeFirstData(values,hourlyBuckets,policy.starts?.[id]);
+    const gaps=fillLongEnergyGaps(values,hourlyBuckets,policy.gaps?.[id] || []);
+    for(let i=0;i<values.length;i++) if(before[i] || gaps[i]) {
+      const start=hourlyBuckets[i].start;
+      indexed[id] ||= new Map();
+      if(!Number.isFinite(indexed[id].get(start)?.change) || indexed[id].get(start).change<0) indexed[id].set(start,{...indexed[id].get(start),start,change:values[i]});
+      if(!assumedByHour.has(start)) assumedByHour.set(start,[]);
+      assumedByHour.get(start).push(id);
+    }
+  }
   const missingPrices=[...new Set([model.buy,model.sell].map(t=>t.price).filter(id=>id && Array.from({length:Math.ceil((last-first)/3600000)},(_,i)=>first+i*3600000).some(start=>!Number.isFinite(indexed[id]?.get(start)?.mean))))];
   if(missingPrices.length) {
     // Bound raw-history volume; long-term mean statistics remain preferred for older ranges.
@@ -117,7 +133,7 @@ export async function loadSavings(hass,prefs,range) {
   }
   const hours=[];
   for(let start=first;start<last;start+=3600000) {
-    hours.push(start<range.start || start+3600000>last ? {start,error:"Partial hour excluded"} : replayHour(model,indexed,start));
+    hours.push(start<range.start || start+3600000>last ? {start,error:"Partial hour excluded"} : {...replayHour(model,indexed,start),assumed:assumedByHour.get(start) || []});
   }
   return {...model,hours,start:range.start,end:last,currency:hass.config?.currency || "",resolution:"hour"};
 }
@@ -125,11 +141,12 @@ export async function loadSavings(hass,prefs,range) {
 export function summarizeSavings(data,start,end,method="marginal",keys=[]) {
   if (data.error) return {error:data.error};
   const order=[...new Set([...keys.map(key=>data.assets.findIndex(a=>a.key===key)).filter(i=>i>=0),...data.assets.map((_,i)=>i)])];
-  const result={values:new Array(data.assets.length).fill(0),total:0,actual:0,covered:0,expected:Math.max(0,Math.min(end,data.end)-Math.max(start,data.start))/3600000,reasons:new Set(),fixed:false};
+  const result={values:new Array(data.assets.length).fill(0),total:0,actual:0,covered:0,expected:Math.max(0,Math.min(end,data.end)-Math.max(start,data.start))/3600000,reasons:new Set(),fixed:false,assumed:new Set(),assumedHours:0};
   for(const raw of data.hours) {
     if(raw.start>=end || raw.start+3600000<=start) continue;
     const hour=raw.start<start || raw.start+3600000>end ? {error:"Partial hour excluded"} : valueHour(raw,order,method);
     if(hour.error) {result.reasons.add(hour.error);continue;}
+    if(hour.assumed?.length) {result.assumedHours++;hour.assumed.forEach(id=>result.assumed.add(id));}
     result.covered++;result.total+=hour.total;result.actual+=hour.actual;result.fixed ||= hour.fixed;
     hour.values.forEach((v,i)=>result.values[i]+=v);
   }
