@@ -117,6 +117,12 @@ try {
   assert.ok(await hoverPanel.evaluate(element=>element.scrollTop>0));
   await hoverPanel.focus();await page.keyboard.press('Escape');
   assert.equal(await hoverPanel.isVisible(),false);
+  await page.locator('energy-power-graph-card [data-series-group="battery:charge"]').uncheck();
+  assert.equal(await page.locator('energy-power-graph-card .energy-bar[data-class="battery:charge"]').count(),0);
+  assert.ok(await page.locator('energy-power-graph-card .energy-bar[data-class="battery:discharge"]').count());
+  await page.locator('energy-power-graph-card [data-series-group="battery:charge"]').check();
+  const curtail=page.locator('energy-power-graph-card [aria-label="Allow solar curtailment in replay"]');
+  assert.equal(await curtail.isChecked(),false);await curtail.check();assert.equal(await curtail.isChecked(),true);await curtail.uncheck();
   await page.screenshot({path:"docs/preview-energy.png",fullPage:true});
   await page.evaluate(()=>window.setHistoryDays(365));
   await page.waitForFunction(()=>document.querySelector('energy-power-graph-card')._data?.period==='month');

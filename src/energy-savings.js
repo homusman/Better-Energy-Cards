@@ -54,20 +54,28 @@ export function replayHour(model, stats, start) {
     -(Number.isFinite(exportIncome) && model.sell.cost ? exportIncome : outgoing===0 ? 0 : outgoing*sell.value);
   const without=assets.map(value=>bill(net+value,buy.value,sell.value));
   const baseline=bill(net+assets.reduce((a,b)=>a+b,0),buy.value,sell.value);
-  return {start,net,assets,buy:buy.value,sell:sell.value,actual,modeled,without,baseline,fixed:buy.fixed || sell.fixed};
+  return {start,net,assets,solar:assets.map((value,i)=>model.assets[i].kind==="solar" ? value : 0),buy:buy.value,sell:sell.value,actual,modeled,without,baseline,fixed:buy.fixed || sell.fixed};
 }
 
-export function valueHour(hour, order, method) {
+export function valueHour(hour, order, method, curtail=false) {
   if (hour.error) return hour;
-  const total=hour.baseline-hour.modeled;
+  const solar=hour.solar || hour.assets.map(()=>0),totalSolar=solar.reduce((a,b)=>a+b,0);
+  const scenarioBill=(net,availableSolar)=>bill(curtail && hour.sell<0 && net<0 ? net+Math.min(-net,Math.max(0,availableSolar)) : net,hour.buy,hour.sell);
+  const modeled=scenarioBill(hour.net,totalSolar);
+  const baseline=scenarioBill(hour.net+hour.assets.reduce((a,b)=>a+b,0),0);
+  const total=baseline-modeled;
   let values;
   if (method==="order") {
-    let net=hour.net+hour.assets.reduce((a,b)=>a+b,0);
+    let net=hour.net+hour.assets.reduce((a,b)=>a+b,0),availableSolar=0;
     values=new Array(hour.assets.length);
-    for (const index of order) {const next=net-hour.assets[index];values[index]=bill(net,hour.buy,hour.sell)-bill(next,hour.buy,hour.sell);net=next;}
-  } else values=hour.without.map(cost=>cost-hour.modeled);
+    for (const index of order) {
+      const next=net-hour.assets[index],nextSolar=availableSolar+solar[index];
+      values[index]=scenarioBill(net,availableSolar)-scenarioBill(next,nextSolar);
+      net=next;availableSolar=nextSolar;
+    }
+  } else values=hour.assets.map((value,i)=>scenarioBill(hour.net+value,totalSolar-solar[i])-modeled);
   if (![total,hour.actual,...values].every(Number.isFinite)) return {...hour,error:"Missing historical tariff for a required import/export direction"};
-  return {...hour,values,total};
+  return {...hour,values,total,curtail};
 }
 
 // Time-weighted raw price history, requiring a known price for the entire hour.
@@ -138,15 +146,16 @@ export async function loadSavings(hass,prefs,range,policy={}) {
   return {...model,hours,start:range.start,end:last,currency:hass.config?.currency || "",resolution:"hour"};
 }
 
-export function summarizeSavings(data,start,end,method="marginal",keys=[]) {
+export function summarizeSavings(data,start,end,method="marginal",keys=[],curtail=false) {
   if (data.error) return {error:data.error};
   const order=[...new Set([...keys.map(key=>data.assets.findIndex(a=>a.key===key)).filter(i=>i>=0),...data.assets.map((_,i)=>i)])];
-  const result={values:new Array(data.assets.length).fill(0),total:0,actual:0,covered:0,expected:Math.max(0,Math.min(end,data.end)-Math.max(start,data.start))/3600000,reasons:new Set(),fixed:false,assumed:new Set(),assumedHours:0};
+  const result={values:new Array(data.assets.length).fill(0),total:0,actual:0,covered:0,expected:Math.max(0,Math.min(end,data.end)-Math.max(start,data.start))/3600000,reasons:new Set(),fixed:false,buyRates:[],sellRates:[],assumed:new Set(),assumedHours:0};
   for(const raw of data.hours) {
     if(raw.start>=end || raw.start+3600000<=start) continue;
-    const hour=raw.start<start || raw.start+3600000>end ? {error:"Partial hour excluded"} : valueHour(raw,order,method);
+    const hour=raw.start<start || raw.start+3600000>end ? {error:"Partial hour excluded"} : valueHour(raw,order,method,curtail);
     if(hour.error) {result.reasons.add(hour.error);continue;}
     if(hour.assumed?.length) {result.assumedHours++;hour.assumed.forEach(id=>result.assumed.add(id));}
+    if(Number.isFinite(hour.buy))result.buyRates.push(hour.buy);if(Number.isFinite(hour.sell))result.sellRates.push(hour.sell);
     result.covered++;result.total+=hour.total;result.actual+=hour.actual;result.fixed ||= hour.fixed;
     hour.values.forEach((v,i)=>result.values[i]+=v);
   }

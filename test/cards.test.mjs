@@ -394,12 +394,12 @@ test("energy classes stack sources, separate directions, and report totals with 
  assert.notEqual(charge.getAttribute('x'),bars[0].getAttribute('x'));
  assert.equal(graph.shadowRoot.querySelectorAll('.energy-bar[data-bucket="0"][data-class="solar:production"]').length,2);
  graph.shadowRoot.querySelector('.hit').dispatchEvent(new w.MouseEvent('pointermove',{clientX:49,clientY:100}));
- assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Battery discharge total25.00 kWh/);
+ assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Discharge25.00 kWh/);
  assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Solis10.00 kWh/);
  assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Tesla15.00 kWh/);
  battery.v[0]=NaN;graph._render();
  graph.shadowRoot.querySelector('.hit').dispatchEvent(new w.MouseEvent('pointermove',{clientX:49,clientY:100}));
- assert.match(graph.shadowRoot.querySelector('.tip').textContent,/Battery discharge totalUnavailable \(known: 15.00 kWh\)/);
+ assert.match(graph.shadowRoot.querySelector('.tip').textContent,/DischargeUnavailable \(known: 15.00 kWh\)/);
 });
 
 
@@ -472,4 +472,31 @@ test("hover uses adjacent energy and savings columns and stays open when enterin
  tip.dispatchEvent(new w.MouseEvent('pointerenter'));
  await new Promise(resolve=>setTimeout(resolve,300));assert.equal(tip.style.display,'block');
  tip.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape'}));assert.equal(tip.style.display,'none');
+});
+
+
+test("battery visibility has direction groups and power masking preserves the home trace",async t=>{
+ const w=setup(t),graph=card(w,'graph',{hours:6});await flush();
+ const battery=graph._data.nodes.find(node=>node.kind==='battery');battery.v[0]=-200;battery.v[1]=400;graph._render();
+ const home=graph.shadowRoot.querySelector('path.home').getAttribute('d');
+ const discharge=()=>graph.shadowRoot.querySelector('[data-series-group="battery:discharge"]');
+ discharge().click();
+ assert.equal(discharge().checked,false);assert.equal(graph.shadowRoot.querySelector('[data-series-group="battery:charge"]').checked,true);
+ assert.equal(graph.shadowRoot.querySelector('[data-series-group="battery"]').indeterminate,true);
+ assert.equal(graph.shadowRoot.querySelector('path.home').getAttribute('d'),home);
+ graph.shadowRoot.querySelector('[data-series-group="battery"]').click();assert.equal(discharge().checked,true);
+ const energy=card(w,'graph',{hours:168,render_mode:'energy'});await flush();
+ energy.shadowRoot.querySelector('[data-series-group="battery:charge"]').click();
+ assert.equal(energy.shadowRoot.querySelectorAll('.energy-bar[data-class="battery:charge"]').length,0);
+ assert.ok(energy.shadowRoot.querySelector('.energy-bar[data-class="battery:discharge"]'));
+});
+
+test("curtailment option defaults off, persists, and exposes the assumed replay mode",async t=>{
+ const w=setup(t),prefs=preferences();Object.assign(prefs.energy_sources[1],{number_energy_price:0,number_energy_price_export:-0.05});
+ const graph=card(w,'graph',{hours:168,render_mode:'energy'},mockHass(prefs));await flush();
+ const option=()=>graph.shadowRoot.querySelector('[aria-label="Allow solar curtailment in replay"]');
+ assert.equal(option().checked,false);option().click();assert.equal(option().checked,true);
+ assert.match(graph.shadowRoot.querySelector('.savings-panel').textContent,/Hypothetical solar curtailment/);
+ const duplicate=card(w,'graph',{hours:168,render_mode:'energy'},mockHass(prefs));await flush();
+ assert.equal(duplicate.shadowRoot.querySelector('[aria-label="Allow solar curtailment in replay"]').checked,true);
 });

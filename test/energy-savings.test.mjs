@@ -106,3 +106,26 @@ test("pre-first-data and long-gap energy zero assumptions also restore financial
  const measured=await loadSavings(hass,p,{start:0,end:3600000},{starts:{new_pv:7200000}});
  assert.equal(measured.hours[0].assets.at(-1),0.5);
 });
+
+
+test("zero import price can still give charging a benefit by avoiding negative export costs",()=>{
+ const p=prefs();Object.assign(p.energy_sources[0],{number_energy_price:0,number_energy_price_export:-0.05});
+ const {stats}=hour({import:0,export:2,cost:0,income:-0.1,pv:5,leaf_in:1,tesla_in:1});
+ const raw=replayHour(savingsSources(p),stats,0);
+ const recorded=valueHour(raw,[0,1,2],'order');
+ close(recorded.values[0],-0.2);close(recorded.values[1],0.05);close(recorded.values[2],0.05);close(recorded.total,-0.1);
+ const curtailed=valueHour(raw,[0,1,2],'order',true);
+ close(curtailed.values[0],0);close(curtailed.values[1],0);close(curtailed.values[2],0);close(curtailed.total,0);
+ close(curtailed.actual,0.1);
+ for(const order of [[0,1,2],[2,0,1],[1,2,0]]) {
+  const estimate=valueHour(raw,order,'order',true);close(estimate.values.reduce((a,b)=>a+b,0),estimate.total);
+ }
+ const marginal=valueHour(raw,[0,1,2],'marginal',true);marginal.values.forEach(value=>close(value,0));
+});
+
+test("solar curtailment cannot erase export originating only from a battery",()=>{
+ const p=prefs();Object.assign(p.energy_sources[0],{number_energy_price:0,number_energy_price_export:-0.05});
+ const {stats}=hour({import:0,export:2,cost:0,income:-0.1,pv:0,leaf_in:0,leaf_out:2,tesla_in:0});
+ const raw=replayHour(savingsSources(p),stats,0);
+ const result=valueHour(raw,[0,1,2],'marginal',true);close(result.total,-0.1);close(result.values[1],-0.1);
+});

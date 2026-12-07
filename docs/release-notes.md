@@ -1,9 +1,9 @@
-# Better Energy Cards 0.3.1 - compact hover details and shared zero assumptions
+# Better Energy Cards 0.3.2 - battery direction controls and clearer attribution
 
-- Savings now uses the graph's existing assumed-zero policy for energy before first data and prolonged outages. This restores earlier savings when a newly monitored solar source, such as Solis PV, was not yet producing recorded energy. Assumed inputs and covered hours are flagged. Real recorded values stay intact; short/unknown gaps and unavailable tariffs remain unknown.
-- Hover details place energy and savings in adjacent columns. The panel accepts pointer input, scrolling and keyboard focus without disappearing as you enter it. Escape closes it.
-- Visibility controls are grouped by Solar, Battery, Grid, Home and Battery SoC. Each row has a select/deselect-all checkbox and the individual series to its right. Mixed selections show a partial check; existing browser-local choices are preserved.
+- Battery visibility now has **Discharge** and **Charge** subgroups, then device checkboxes, in both Energy and Power views. Existing whole-battery Power selections migrate to both directions. Home accounting and financial calculations still use all original data.
+- Axis unit labels have more top/left spacing, including the fixed SoC axis. Hover energy headings are shortened to Solar, Charge, Discharge, Import, Export and Load.
+- Optional **Allow solar curtailment to avoid negative-price exports** is available in the savings panel; recorded dispatch remains the default. The assumption applies to available solar separately in every comparison scenario, preserving additive installation-order attribution. It cannot erase battery-only exports. The observed grid bill is unchanged.
+- Hover shows effective import/export rates. A zero import tariff does not rule out a charging benefit when charging avoids negative-price exports. Stored energy has no future value credited in its charging interval.
+- Method notes clarify that selected-period tariffs, load and asset mix do not reconstruct earlier lifetime payback or a hypothetical fixed-price plan. Different tariffs need explicitly defined scenarios; otherwise tariff-switch benefits get confused with device value.
 
-The marginal and installation-order replay methods are unchanged. Zero assumptions are a display/estimation policy, not proof that a source was physically absent: an unrecorded real contribution can bias savings. No prices are invented and no Home Assistant configuration or Recorder data is changed.
-
-Update through HACS and reload the frontend. Automated browser tests use synthetic data; no live installation has been changed.
+Curtailment is a hypothetical historical replay, not a change to inverter settings. No Home Assistant services, Recorder data or production devices are modified. Update through HACS and reload the frontend. Browser tests use synthetic data.
