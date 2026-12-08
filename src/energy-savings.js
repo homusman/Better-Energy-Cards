@@ -39,11 +39,11 @@ const bill=(net,buy,sell)=>Math.abs(net)<1e-9 ? 0 : net>0 ? net*buy : net*sell;
 
 export function replayHour(model, stats, start) {
   const incoming=change(stats,model.buy.id,start),outgoing=change(stats,model.sell.id,start);
-  if (![incoming,outgoing].every(x=>Number.isFinite(x) && x>=0)) return {start,error:"Missing grid energy"};
+  if (![incoming,outgoing].every(x=>Number.isFinite(x) && x>=0)) return {start,error:"Missing grid energy",missingEnergyIds:[model.buy.id,model.sell.id].filter(id=>id && (!Number.isFinite(change(stats,id,start)) || change(stats,id,start)<0))};
   const assets=model.assets.map(asset=>asset.terms.reduce((sum,term)=>sum+term.sign*term.energyIds.reduce((s,id)=>{
     const value=change(stats,id,start);return s+(Number.isFinite(value) && value>=0 ? value : NaN);
   },0),0));
-  if (!assets.every(Number.isFinite)) return {start,error:"Missing asset energy outside the assumed-zero policy"};
+  if (!assets.every(Number.isFinite)) return {start,error:"Missing asset energy outside the assumed-zero policy",missingEnergyIds:[...new Set(model.assets.flatMap(a=>a.terms.flatMap(t=>t.energyIds)))].filter(id=>!Number.isFinite(change(stats,id,start)) || change(stats,id,start)<0)};
   const buy=rate(stats,model.buy,incoming,start),sell=rate(stats,model.sell,outgoing,start);
   const net=incoming-outgoing;
   if(net+assets.reduce((a,b)=>a+b,0)<-1e-6) return {start,error:"Inconsistent energy balance: inferred household consumption is negative"};
@@ -54,7 +54,10 @@ export function replayHour(model, stats, start) {
     -(Number.isFinite(exportIncome) && model.sell.cost ? exportIncome : outgoing===0 ? 0 : outgoing*sell.value);
   const without=assets.map(value=>bill(net+value,buy.value,sell.value));
   const baseline=bill(net+assets.reduce((a,b)=>a+b,0),buy.value,sell.value);
-  return {start,net,assets,solar:assets.map((value,i)=>model.assets[i].kind==="solar" ? value : 0),buy:buy.value,sell:sell.value,actual,modeled,without,baseline,fixed:buy.fixed || sell.fixed};
+  const actualEstimated=(incoming>0 && !(model.buy.cost && Number.isFinite(importCost))) || (outgoing>0 && !(model.sell.cost && Number.isFinite(exportIncome)));
+  const recordedFlows={import:incoming,export:outgoing,charge:0,discharge:0};
+  for(const asset of model.assets.filter(a=>a.kind==="battery"))for(const term of asset.terms)recordedFlows[term.sign<0 ? "charge" : "discharge"]+=term.energyIds.reduce((v,id)=>v+change(stats,id,start),0);
+  return {start,net,assets,recordedFlows,actualEstimated,solar:assets.map((value,i)=>model.assets[i].kind==="solar" ? value : 0),buy:buy.value,sell:sell.value,actual,modeled,without,baseline,fixed:buy.fixed || sell.fixed};
 }
 
 export function valueHour(hour, order, method, curtail=false) {

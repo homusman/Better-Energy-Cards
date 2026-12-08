@@ -141,6 +141,21 @@ try {
   assert.match(await page.locator('energy-power-graph-card .hindsight-status').textContent(),/cached/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   await page.screenshot({path:'docs/preview-hindsight.png',fullPage:true});
+  assert.ok(await page.locator('energy-power-graph-card .cost-reconciliation').count());
+  assert.match(await page.locator('energy-power-graph-card .savings-panel').textContent(),/same covered hours/);
+  await page.evaluate(()=>{
+    const graph=document.querySelector('energy-power-graph-card');window.cleanHindsightData=graph._data;
+    graph._data={...graph._data,savings:{...graph._data.savings,hours:graph._data.savings.hours.map((hour,index)=>index===3 ? {start:hour.start,error:'Synthetic missing energy',missingEnergyIds:['sensor.test_pv']} : hour)}};
+    graph._render();
+  });
+  assert.equal(await page.locator('energy-power-graph-card .hindsight-run').isEnabled(),true);
+  await page.locator('energy-power-graph-card .hindsight-run').click();
+  await page.waitForFunction(()=>document.querySelector('energy-power-graph-card').shadowRoot.querySelector('.hindsight-status')?.textContent.startsWith('Optimal'),{},{timeout:60000});
+  assert.match(await page.locator('energy-power-graph-card .gap-diagnostics').textContent(),/1 excluded hours/);
+  await page.locator('energy-power-graph-card [aria-label="Hindsight missing data"]').selectOption('strict');
+  assert.equal(await page.locator('energy-power-graph-card .hindsight-run').isEnabled(),false);
+  await page.locator('energy-power-graph-card [aria-label="Hindsight missing data"]').selectOption('chunks');
+  await page.evaluate(()=>{const graph=document.querySelector('energy-power-graph-card');graph._data=window.cleanHindsightData;graph._render();});
   await page.locator('energy-power-graph-card [data-hindsight-field="charge"]').fill('6');
   await page.locator('energy-power-graph-card [data-hindsight-field="charge"]').dispatchEvent('change');
   assert.match(await page.locator('energy-power-graph-card .hindsight-status').textContent(),/Press Run/);

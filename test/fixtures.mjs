@@ -40,7 +40,11 @@ export function mockHass(prefs = preferences(), hooks = {}) {
           start: start + i * step, mean: Number(states[id]?.state ?? 0), change: 0.25,
         }))]));
       }
-      if (message.type === "history/history_during_period") return {};
+      if (message.type === "history/history_during_period") {
+        const start=Date.parse(message.start_time),end=Date.parse(message.end_time),rows=[];
+        for(let at=start;at<=end;at+=3600000)rows.push({lu:at/1000,s:"64"});
+        return Object.fromEntries(message.entity_ids.filter(id=>id==="sensor.battery_soc").map(id=>[id,rows]));
+      }
       throw new Error(`Unexpected API call: ${message.type}`);
     },
   };

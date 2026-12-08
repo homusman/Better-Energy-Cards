@@ -1,13 +1,15 @@
-# Hindsight benchmark notes
+# Observed-envelope rollback benchmark
 
-Measured locally on 8 December 2026 with Node.js 22.13.1 and highs-js 1.16.0 (WebAssembly). Run `node tools/benchmark-hindsight.mjs` after `npm ci` to reproduce.
+Run `node tools/benchmark-hindsight.mjs` after `npm ci` to reproduce. The synthetic input has hourly demand and solar, 25 kWh / 5 kW and 50 kWh / 6 kW batteries, lossless storage and observed aggregate charge/discharge of 2 kW during five midday/evening hours respectively. Measured endpoint SoCs are 50%. Three reduced installation scenarios are solved; the full scenario is a recorded reference, not a new optimisation.
 
-Synthetic hourly demand and solar repeat daily, with 25 kWh / 5 kW Leaf and 50 kWh / 6 kW Tesla, lossless storage, 50% starting/ending usable SoC, solar curtailment and positive tariffs. Four independently solved installation scenarios: no assets, solar, solar + Leaf, solar + Leaf + Tesla.
+Timing excludes HA history requests, browser worker startup and initial Wasm decompression. Mobile hardware, crossed tariffs, non-unit efficiency and additional assets can be slower. Each scenario has a time limit; Cancel terminates the worker. Infeasible or non-optimal results are not presented as savings. Earlier timings for the unrestricted hindsight model do not describe this new model.
 
-| Days | Hours | Total model/solve time | Scenario times (ms) |
+Measured locally 8 December 2026 with Node 22.13.1 and HiGHS 1.16.0 Wasm:
+
+| Days | Hours | Model/solve time | Scenario times (ms, last is recorded) |
 | --- | --- | --- | --- |
-| 30 | 720 | 1.44 s | 240 / 119 / 437 / 480 |
-| 90 | 2160 | 2.74 s | 126 / 160 / 849 / 1440 |
-| 365 | 8760 | 16.38 s | 327 / 425 / 3199 / 12043 |
+| 30 | 720 | 0.24 s | 59 / 35 / 84 / 0 |
+| 90 | 2160 | 0.38 s | 46 / 68 / 187 / 0 |
+| 365 | 8760 | 1.71 s | 157 / 150 / 1208 / 0 |
 
-These are illustrative measured results, not guaranteed timing. They exclude HA history requests, browser worker startup and first Wasm decompression. Mobile hardware, real tariff structure, crossed import/export prices, non-unit efficiency and additional assets can be considerably slower. Runs enforce per-scenario time limits and offer worker termination through Cancel. Non-optimal results are never presented as savings.
+These are illustrative timings for this synthetic lossless input, not browser/phone performance guarantees.

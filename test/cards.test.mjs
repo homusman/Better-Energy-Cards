@@ -515,3 +515,24 @@ test("hindsight mode requires explicit power limits, reads capacity metadata and
  assert.match(graph.shadowRoot.querySelector('.hindsight-status').textContent,/does not support background workers/);
  assert.match(graph.shadowRoot.querySelector('.savings-panel').textContent,/perfect knowledge/i);
 });
+
+
+test("hindsight exposes valid-chunk selection without treating excluded data as zero",async t=>{
+ const w=setup(t),prefs=preferences();prefs.energy_sources[2].capacity=42;Object.assign(prefs.energy_sources[1],{number_energy_price:0.4,number_energy_price_export:0.1});
+ const graph=card(w,'graph',{hours:168,render_mode:'energy'},mockHass(prefs));await flush();
+ const selector=graph.shadowRoot.querySelector('[aria-label="Savings attribution"]');selector.value='hindsight';selector.dispatchEvent(new w.Event('change'));
+ const gapMode=graph.shadowRoot.querySelector('[aria-label="Hindsight missing data"]');assert.equal(gapMode.value,'chunks');gapMode.value='strict';gapMode.dispatchEvent(new w.Event('change'));
+ assert.equal(graph._hindsightSettings.gapMode,'strict');
+});
+
+
+test("cancelled physical-history read cannot resume or cancel a newer run",async t=>{
+ const w=setup(t),prefs=preferences();prefs.energy_sources[2].capacity=42;Object.assign(prefs.energy_sources[1],{number_energy_price:0.4,number_energy_price_export:0.1});
+ const hass=mockHass(prefs),graph=card(w,'graph',{hours:168,render_mode:'energy'},hass);await flush();
+ graph._savingsMethod='hindsight';graph._hindsightSettings={batteries:{[graph._data.savings.assets.find(a=>a.kind==='battery').key]:{capacity:42,charge:5,discharge:5}}};graph._render();
+ const original=hass.callWS.bind(hass),pending=[];
+ hass.callWS=message=>message.type==='history/history_during_period' && message.entity_ids.includes('sensor.battery_soc') ? new Promise(resolve=>pending.push(()=>original(message).then(resolve))) : original(message);
+ const first=graph._runHindsight();graph._cancelHindsight();const second=graph._runHindsight();assert.equal(pending.length,2);
+ await pending[0]();await first;assert.equal(graph._hindsightState.running,true);assert.equal(graph._data.savings.observed,undefined);
+ await pending[1]();await second;assert.equal(graph._hindsightState.running,false);assert.match(graph._hindsightState.error,/background workers/);
+});

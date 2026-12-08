@@ -129,3 +129,13 @@ test("solar curtailment cannot erase export originating only from a battery",()=
  const raw=replayHour(savingsSources(p),stats,0);
  const result=valueHour(raw,[0,1,2],'marginal',true);close(result.total,-0.1);close(result.values[1],-0.1);
 });
+
+
+test("assumed-uncommissioned energy remains usable by hindsight preparation",async()=>{
+ const {prepareHindsight}=await import('../src/hindsight-model.js');
+ const p=prefs();p.energy_sources.push({type:'solar',name:'Uncommissioned PV',stat_energy_from:'new_pv'});
+ const {stats}=hour();const data=await loadSavings({config:{currency:'AUD'},callWS:async m=>m.type==='energy/info' ? {} : stats},p,{start:0,end:3600000},{starts:{new_pv:86400000}});
+ const batteries=Object.fromEntries(data.assets.filter(a=>a.kind==='battery').map(a=>[a.key,{capacity:25,charge:5,discharge:5}]));
+ data.observed=Object.fromEntries(data.hours.map(h=>[h.start,{net:h.net,assets:h.assets,charge:0,discharge:0,socStart:data.assets.map(()=>0.5),socEnd:data.assets.map(()=>0.5)}]));
+ const prepared=prepareHindsight(data,{batteries});assert.equal(prepared.hours.length,1);assert.ok(prepared.hours[0].assumed.includes('new_pv'));assert.equal(prepared.excluded.length,0);
+});
