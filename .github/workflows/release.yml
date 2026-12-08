@@ -89,7 +89,15 @@ jobs:
         run: |
           gh release create "v${VERSION}" \
             dist/better-energy-cards.js dist/better-energy-cards.js.sha256 \
-            docs/preview-light.png docs/preview-dark.png docs/preview-energy.png \
+            docs/preview-light.png docs/preview-dark.png docs/preview-energy.png docs/preview-hindsight.png \
             --repo "${{ github.repository }}" \
             --title "Better Energy Cards v${VERSION}" \
             --notes-file docs/release-notes.md --latest
+
+      - name: Sync generated release assets when main has not advanced
+        run: |
+          if git push origin HEAD:refs/heads/main; then
+            echo "Generated assets synchronized"
+          else
+            echo "Source branch advanced; generated assets remain available on the release tag"
+          fi

@@ -1,3 +1,5 @@
+import { prepareHindsight, capacityFromEnergy, summarizeHindsight } from "./hindsight-model.js";
+import { startHindsight, hindsightCache } from "./hindsight-client.js";
 import { sourceKey, loadSavings, summarizeSavings } from "./energy-savings.js";
 import { historyMode, energyBuckets, energyConnections, bucketValues, discoverEnergyStarts, fillBeforeFirstData, discoverEnergyGaps, fillLongEnergyGaps } from "./energy-history.js";
 import { VERSION, timestampMs, localDayStart, registerCard, validateConfig } from "./helpers.js";
@@ -73,6 +75,7 @@ class EnergyPowerGraphCard extends HTMLElement {
   setConfig(config) {
     validateConfig(config, true);
     this._disconnectDates();
+    this._cancelHindsight?.();
     this._generation = (this._generation ?? 0) + 1;
     this._loading = false;
     this._engLoading = false;
@@ -94,7 +97,8 @@ class EnergyPowerGraphCard extends HTMLElement {
     this._hidden=new Set(Array.isArray(saved.hidden) ? saved.hidden.filter(x=>typeof x==="string") : []);
     this._investments=saved.costs && typeof saved.costs==="object" ? saved.costs : {};
     this._savingsCurtail=saved.curtail===true;
-    this._savingsMethod=saved.method==="order" ? "order" : "marginal";
+    this._savingsMethod=["order","hindsight"].includes(saved.method) ? saved.method : "marginal";
+    this._hindsightSettings=saved.hindsight && typeof saved.hindsight==="object" ? saved.hindsight : {};
     this._savingsOrder=Array.isArray(saved.order) ? saved.order.filter(x=>typeof x==="string") : [];
     this._data = null;
     this._range = null;
@@ -129,6 +133,7 @@ class EnergyPowerGraphCard extends HTMLElement {
 
   disconnectedCallback() {
     this._disconnectDates();
+    this._cancelHindsight();
     clearInterval(this._refreshTimer);
     this._refreshTimer = undefined;
     if (this._energyOutsideHandler) {
@@ -146,7 +151,7 @@ class EnergyPowerGraphCard extends HTMLElement {
     if (this._dateCard) this._dateCard.hass = hass;
     this._setupDates();
     if (this._config.date_picker && this._rangeMode !== "rolling" && !this._range) return;
-    if (!this._loading && Date.now() - this._at > this._config.refresh_minutes * 60000) this._load();
+    if (!this._loading && !this._hindsightState?.running && Date.now() - this._at > this._config.refresh_minutes * 60000) this._load();
   }
 
   // Keep the stock picker mounted while chart content refreshes, so its popup stays open.
@@ -377,10 +382,84 @@ class EnergyPowerGraphCard extends HTMLElement {
   _visible(key) {return !this._hidden?.has(key);}
   _seriesKey(node,energy=this._data?.energy) {return `${energy ? "energy" : "power"}:${node.key || node.label}`;}
   _savePreferences() {
-    try {localStorage.setItem(this._preferencesKey,JSON.stringify({hidden:[...this._hidden],method:this._savingsMethod,order:this._savingsOrder,costs:this._investments,curtail:this._savingsCurtail}));}catch {}
+    try {localStorage.setItem(this._preferencesKey,JSON.stringify({hidden:[...this._hidden],method:this._savingsMethod,order:this._savingsOrder,costs:this._investments,curtail:this._savingsCurtail,hindsight:this._hindsightSettings}));}catch {}
   }
-  _money(value) {return `${this._data?.savings?.currency || this._hass.config?.currency || "currency"} ${value.toFixed(2)}`;}
+  _money(value) {return `${this._data?.savings?.currency || this._hass.config?.currency || "currency"} ${(Math.abs(value)<0.005 ? 0 : value).toFixed(2)}`;}
+  _effectiveHindsightSettings() {
+    const stored=this._hindsightSettings || {},assets=this._data?.savings?.assets || [];
+    return {...stored,boundaryPct:stored.boundaryPct ?? 50,seconds:stored.seconds ?? 20,curtail:this._savingsCurtail,batteries:Object.fromEntries(assets.filter(a=>a.kind==="battery").map(asset=>{
+      const config=stored.batteries?.[asset.key] || {};
+      return [asset.key,{...config,capacity:config.capacity ?? capacityFromEnergy(asset,this._hass),efficiency:config.efficiency ?? 100}];
+    }))};
+  }
+  _syncHindsight() {
+    const data=this._data?.savings,settings=this._effectiveHindsightSettings();
+    const stamp=JSON.stringify([settings,this._savingsOrder]);
+    if(this._hindsightState?.data===data && this._hindsightState.stamp===stamp)return this._hindsightState;
+    this._cancelHindsight();
+    const state={data,stamp,settings,running:false,message:"Press Run to compute; results are cached in this page."};
+    try {
+      state.payload=prepareHindsight(data,settings,this._savingsOrder);
+      state.key=JSON.stringify(state.payload);state.result=hindsightCache(state.key);
+      if(state.result)state.message=`Cached result · ${(state.result.ms/1000).toFixed(2)} s solver time`;
+    }catch(error){state.invalid=error.message;state.message=error.message;}
+    this._hindsightState=state;return state;
+  }
+  _cancelHindsight() {
+    if(this._hindsightState?.timer)clearInterval(this._hindsightState.timer);
+    this._hindsightJob?.cancel();this._hindsightJob=null;
+    if(this._hindsightState?.running){this._hindsightState.running=false;this._hindsightState.message="Analysis cancelled";}
+  }
+  _updateHindsightStatus() {
+    const state=this._hindsightState,element=this.shadowRoot.querySelector('.hindsight-status');
+    if(element)element.textContent=state.message+(state.running ? ` · ${((performance.now()-state.started)/1000).toFixed(0)} s elapsed` : "");
+  }
+  async _runHindsight() {
+    const state=this._syncHindsight();
+    if(state.invalid)return;
+    if(state.result){state.message="Using cached result";this._render();return;}
+    state.running=true;state.started=performance.now();state.message="Starting background solver";state.error=undefined;
+    try {
+      const job=startHindsight(state.payload,progress=>{
+        if(this._hindsightState!==state)return;
+        state.message=`${progress.step+1}/${progress.total}: ${progress.label}`;this._updateHindsightStatus();
+      });
+      this._hindsightJob=job;state.timer=setInterval(()=>this._updateHindsightStatus(),1000);this._render();
+      const result=await job.promise;
+      if(this._hindsightState!==state)return;
+      state.result=result;hindsightCache(state.key,result);state.message=`Optimal · ${(result.ms/1000).toFixed(2)} s solver time`;
+    }catch(error){if(this._hindsightState===state){state.error=error.message;state.message=error.message;}}
+    finally {
+      clearInterval(state.timer);state.running=false;
+      if(this._hindsightState===state){this._hindsightJob=null;if(this.isConnected)this._render();}
+    }
+  }
+  _hindsightRows(start,end,controls) {
+    const data=this._data?.savings,state=this._syncHindsight(),settings=state.settings;
+    let form="";
+    const field=(key,label,value,min,max,asset)=>`<label>${esc(label)}<input type="number" step="any" min="${min}" max="${max}" data-hindsight-field="${key}" ${asset ? `data-battery="${esc(asset)}"` : ""} value="${Number.isFinite(value) ? value : ""}" ${state.running ? "disabled" : ""}></label>`;
+    if(controls) {
+      form=`<div class="hindsight-settings">${(data?.assets || []).filter(asset=>asset.kind==="battery").map(asset=>{
+        const config=settings.batteries[asset.key];
+        return `<fieldset><legend>${esc(asset.label)}</legend>${field("capacity","Usable capacity (kWh)",config.capacity,0.01,10000,asset.key)}${field("charge","Charge limit (kW)",config.charge,0.001,1000,asset.key)}${field("discharge","Discharge limit (kW)",config.discharge,0.001,1000,asset.key)}${field("efficiency","Round-trip efficiency (%)",config.efficiency,50,100,asset.key)}</fieldset>`;
+      }).join("")}${field("boundaryPct","Starting and ending usable SoC (%)",settings.boundaryPct,0,100)}${field("seconds","Time limit per scenario (seconds)",settings.seconds,1,120)}${field("importFallback",`Missing import tariff fallback (${data?.currency || "currency"}/kWh, optional)`,settings.importFallback,-1000,1000)}${field("exportFallback",`Missing export tariff fallback (${data?.currency || "currency"}/kWh, optional)`,settings.exportFallback,-1000,1000)}<button type="button" class="hindsight-run" ${state.running || state.invalid ? "disabled" : ""}>Run hindsight optimisation</button> <button type="button" class="hindsight-cancel" ${state.running ? "" : "disabled"}>Cancel</button><div class="hindsight-status" role="status">${esc(state.message)}</div></div><div class="history-note">Perfect-knowledge opportunity estimate, not realised savings. Default efficiency is 100%. Read Method and limitations.</div>`;
+    }
+    if(!state.result && controls && data?.assets)form+=`<div class="history-note">Installation order:</div>`+[...new Set([...this._savingsOrder.filter(key=>data.assets.some(a=>a.key===key)),...data.assets.map(a=>a.key)])].map((key,rank,order)=>{
+      const asset=data.assets.find(a=>a.key===key);
+      return `<div class="r"><span>${esc(asset.label)}</span><span><button type="button" data-move="${esc(key)}" data-step="-1" ${rank===0 || state.running ? "disabled" : ""}>↑</button><button type="button" data-move="${esc(key)}" data-step="1" ${rank===order.length-1 || state.running ? "disabled" : ""}>↓</button></span></div>`;
+    }).join("");
+    if(!state.result)return form+(controls ? "" : `<div class="history-note">${esc(state.running ? "Analysis running" : state.message)}</div>`);
+    const result=state.result,summary=summarizeHindsight(result,start,end);
+    const rows=result.order.map((index,rank)=>{
+      const asset=result.assets[index],cost=Number(this._investments[asset.key]),value=summary.values[index];
+      const buttons=controls ? `<button type="button" data-move="${esc(asset.key)}" data-step="-1" ${rank===0 || state.running ? "disabled" : ""}>↑</button><button type="button" data-move="${esc(asset.key)}" data-step="1" ${rank===result.order.length-1 || state.running ? "disabled" : ""}>↓</button>` : "";
+      const investment=controls ? `<div class="investment"><label>Installed cost<input type="number" min="0" max="1000000000" step="any" data-investment="${esc(asset.key)}" value="${cost>0 ? cost : ""}"></label>${cost>0 && summary.covered>=24 && value>0 ? `<small>${(cost/(value/summary.covered*8760)).toFixed(1)} years simple payback at this period's average; not a forecast</small>` : ""}</div>` : "";
+      return `<div class="r saving-asset"><span>${buttons}${esc(asset.label)}</span><b>${esc(this._money(value))}</b></div>${investment}`;
+    }).join("");
+    return form+`<div class="history-note">${summary.covered} complete hours · ${summary.assumedHours} with assumed-zero energy · ${summary.fallbackHours} with configured/explicit fallback tariffs. Hindsight increments, not realised savings.</div>${rows}<div class="r class-total"><span>Combined hindsight saving</span><b>${esc(this._money(summary.total))}</b></div><div class="r"><span>Optimised full-system cost</span><b>${esc(this._money(summary.full))}</b></div>`;
+  }
   _savingsRows(start,end,controls=false) {
+    if(this._savingsMethod==="hindsight")return this._hindsightRows(start,end,controls);
     const data=this._data?.savings;
     if(!data) return "";
     const summary=summarizeSavings(data,start,end,this._savingsMethod,this._savingsOrder,this._savingsCurtail);
@@ -405,7 +484,8 @@ class EnergyPowerGraphCard extends HTMLElement {
     if(!this._data?.energy || !this._config.show_savings) return "";
     const data=this._data.savings;
     const sources=data?.buy ? `<details class="history-note"><summary>Cost data sources</summary>${["buy","sell"].map(side=>`<div>${side==="buy" ? "Import" : "Export"}: energy ${esc(data[side].id || "not configured")}; cost ${esc(data[side].cost || "not configured")}; historical price ${esc(data[side].price || "not configured")}; configured fixed price ${typeof data[side].fixed==="number" ? esc(data[side].fixed) : "not configured"}</div>`).join("")}</details>` : "";
-    return `<details class="savings-panel" open><summary>Estimated savings · hourly replay</summary><label>Attribution <select aria-label="Savings attribution"><option value="marginal" ${this._savingsMethod==="marginal" ? "selected" : ""}>Marginal: remove each asset</option><option value="order" ${this._savingsMethod==="order" ? "selected" : ""}>Installation order: add each asset</option></select></label><label class="curtailment-option"><input type="checkbox" aria-label="Allow solar curtailment in replay" ${this._savingsCurtail ? "checked" : ""}>Allow solar curtailment to avoid negative-price exports (hypothetical)</label>${this._savingsRows(this._data.t0,this._data.tEnd,true)}<details class="history-note"><summary>Method and limitations</summary><div>${this._savingsMethod==="marginal" ? "Each asset is compared with the full system minus that asset. Individual marginal values are not additive." : "Use arrows to set installation order. Incremental values sum to the combined saving."} Other assets retain their recorded behaviour, except optional solar curtailment in each comparison. Values use the tariffs, inferred household load and asset mix of the selected dates: they do not reconstruct earlier payback or a different tariff plan. Charging can save negative export costs, not just import costs; stored energy gets no future credit here. No battery re-optimisation, degradation, fixed charges or opening/closing stored-energy valuation. Optional installed costs give a simple payback extrapolation, not lifetime savings or a forecast. Hourly average tariffs and net energy can miss within-hour timing. Financial estimates use the same pre-first-record and prolonged-gap zero assumptions as energy, flagged in coverage. Hide/show affects plots only.</div></details>${sources}</details>`;
+    if(this._savingsMethod==="hindsight")return `<details class="savings-panel" open><summary>Hindsight re-optimisation · local background solver</summary><label>Attribution <select aria-label="Savings attribution"><option value="marginal">Marginal: remove each asset</option><option value="order">Installation order: add each asset</option><option value="hindsight" selected>Hindsight: re-optimised installation order</option></select></label><label class="curtailment-option"><input type="checkbox" aria-label="Allow solar curtailment in replay" ${this._savingsCurtail ? "checked" : ""}>Allow economic solar curtailment in each optimised scenario</label>${this._savingsRows(this._data.t0,this._data.tEnd,true)}<details class="history-note"><summary>Method and limitations</summary>Every installation scenario is independently re-optimised with perfect knowledge of actual hourly inputs, assuming included hardware is available throughout the selected period. Energy counters must share a consistent AC boundary; capacity is current metadata, not reconstructed historical capacity. This is a hindsight opportunity comparison, not what HAEO actually achieved. Stored energy carries continuously across days and ends at its initial usable SoC fraction. No cycle wear, financing, demand charges, historical capacity changes or grid connection constraints. Hourly resolution misses sub-hour peaks; non-unit efficiency and crossed tariffs can require slower integer optimisation. Assumed-zero energy and explicit tariff fallbacks are flagged. Changing settings/order/history invalidates cached results; legend visibility and investment inputs do not.</details>${sources}</details>`;
+    return `<details class="savings-panel" open><summary>Estimated savings · hourly replay</summary><label>Attribution <select aria-label="Savings attribution"><option value="marginal" ${this._savingsMethod==="marginal" ? "selected" : ""}>Marginal: remove each asset</option><option value="order" ${this._savingsMethod==="order" ? "selected" : ""}>Installation order: add each asset</option><option value="hindsight" ${this._savingsMethod==="hindsight" ? "selected" : ""}>Hindsight: re-optimised installation order</option></select></label><label class="curtailment-option"><input type="checkbox" aria-label="Allow solar curtailment in replay" ${this._savingsCurtail ? "checked" : ""}>Allow solar curtailment to avoid negative-price exports (hypothetical)</label>${this._savingsRows(this._data.t0,this._data.tEnd,true)}<details class="history-note"><summary>Method and limitations</summary><div>${this._savingsMethod==="marginal" ? "Each asset is compared with the full system minus that asset. Individual marginal values are not additive." : "Use arrows to set installation order. Incremental values sum to the combined saving."} Other assets retain their recorded behaviour, except optional solar curtailment in each comparison. Values use the tariffs, inferred household load and asset mix of the selected dates: they do not reconstruct earlier payback or a different tariff plan. Charging can save negative export costs, not just import costs; stored energy gets no future credit here. No battery re-optimisation, degradation, fixed charges or opening/closing stored-energy valuation. Optional installed costs give a simple payback extrapolation, not lifetime savings or a forecast. Hourly average tariffs and net energy can miss within-hour timing. Financial estimates use the same pre-first-record and prolonged-gap zero assumptions as energy, flagged in coverage. Hide/show affects plots only.</div></details>${sources}</details>`;
   }
 
   // ---------- Energy settings -> nodes ----------
@@ -479,6 +559,7 @@ class EnergyPowerGraphCard extends HTMLElement {
 
   async _load() {
     const generation = this._generation;
+    this._cancelHindsight();
     this._loading = true;
     try {
       const prefs = await this._hass.callWS({ type: "energy/get_prefs" });
@@ -723,6 +804,10 @@ class EnergyPowerGraphCard extends HTMLElement {
       .series-toggle input{margin:0;width:14px;height:14px}
       .savings-panel{font-size:12px;margin-top:12px;border-top:1px solid var(--divider-color);padding-top:10px}
       .savings-panel .r{display:flex;justify-content:space-between;gap:12px;margin:6px 0}
+      .hindsight-settings fieldset{margin:8px 0;border:1px solid var(--divider-color);min-width:0}
+      .hindsight-settings label{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0}
+      .hindsight-settings input{width:85px;box-sizing:border-box}
+      .hindsight-status{margin:8px 0;overflow-wrap:anywhere}
       .curtailment-option{display:flex;align-items:flex-start;gap:6px;margin:10px 0}
       .curtailment-option input{flex-shrink:0;margin:2px 0 0}
       .savings-panel select{max-width:100%}
@@ -972,7 +1057,15 @@ class EnergyPowerGraphCard extends HTMLElement {
       const key=input.dataset.seriesKey;if(input.checked)this._hidden.delete(key);else this._hidden.add(key);
       this._energyRange=null;this._savePreferences();this._render();
     });
-    this.shadowRoot.querySelector('[aria-label="Savings attribution"]')?.addEventListener("change",event=>{this._savingsMethod=event.target.value;this._savePreferences();this._render();});
+    this.shadowRoot.querySelector('[aria-label="Savings attribution"]')?.addEventListener("change",event=>{this._cancelHindsight();this._savingsMethod=event.target.value;this._savePreferences();this._render();});
+    this.shadowRoot.querySelector('.hindsight-run')?.addEventListener("click",()=>this._runHindsight());
+    this.shadowRoot.querySelector('.hindsight-cancel')?.addEventListener("click",()=>{this._cancelHindsight();this._render();});
+    for(const input of this.shadowRoot.querySelectorAll('[data-hindsight-field]'))input.addEventListener("change",()=>{
+      if(!input.checkValidity()){input.reportValidity();return;}
+      const target=input.dataset.battery ? ((this._hindsightSettings.batteries ||= {})[input.dataset.battery] ||= {}) : this._hindsightSettings;
+      if(input.value==="")delete target[input.dataset.hindsightField];else target[input.dataset.hindsightField]=Number(input.value);
+      this._savePreferences();this._render();
+    });
     this.shadowRoot.querySelector('[aria-label="Allow solar curtailment in replay"]')?.addEventListener("change",event=>{this._savingsCurtail=event.target.checked;this._savePreferences();this._render();});
     for(const input of this.shadowRoot.querySelectorAll("[data-investment]")) input.addEventListener("change",()=>{
       if(!input.checkValidity()) {input.reportValidity();return;}
@@ -1031,7 +1124,7 @@ class EnergyPowerGraphCard extends HTMLElement {
       if (!energy && showHome) {
         rows += `<div class="r"><span><i class="chip home"></i> Home</span><b>${Number.isNaN(homeV[i]) ? "—" : fmtPower(homeV[i])}</b></div>`;
       }
-      if(energy && cfg.show_savings) rows=`<div class="hover-columns"><section class="hover-energy"><div class="t">Energy (kWh)</div>${rows}</section><section class="hover-savings"><div class="t">Estimated ${this._savingsMethod=== "order" ? "incremental" : "marginal"} savings</div>${this._savingsRows(buckets[i].start,buckets[i].end)}</section></div>`;
+      if(energy && cfg.show_savings) rows=`<div class="hover-columns"><section class="hover-energy"><div class="t">Energy (kWh)</div>${rows}</section><section class="hover-savings"><div class="t">Estimated ${this._savingsMethod==="hindsight" ? "hindsight incremental" : this._savingsMethod=== "order" ? "incremental" : "marginal"} savings</div>${this._savingsRows(buckets[i].start,buckets[i].end)}</section></div>`;
       tip.innerHTML = `<div class="t">${esc(this._fmtTime(times[i])+(energy ? " – "+this._fmtTime(buckets[i].end) : ""))}</div>${rows}`;
       tip.style.display = "block";
       const wr = wrap.getBoundingClientRect();

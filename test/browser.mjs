@@ -55,6 +55,7 @@ const engine = process.env.BEC_ENGINE === "webkit" ? webkit : chromium;
 const browser = await engine.launch({ headless: true, ...(process.env.BEC_BROWSER ? { executablePath: process.env.BEC_BROWSER } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1360, height: 1000 }, deviceScaleFactor: 1 });
+  const solverNetwork=[];page.context().on("request",request=>{if(!request.url().startsWith("http://127.0.0.1:") && !request.url().startsWith("blob:"))solverNetwork.push(request.url());});
   const errors=[]; page.on("pageerror", error => errors.push(error.message));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForSelector("energy-power-flow-card svg");
@@ -124,6 +125,28 @@ try {
   const curtail=page.locator('energy-power-graph-card [aria-label="Allow solar curtailment in replay"]');
   assert.equal(await curtail.isChecked(),false);await curtail.check();assert.equal(await curtail.isChecked(),true);await curtail.uncheck();
   await page.screenshot({path:"docs/preview-energy.png",fullPage:true});
+  await page.locator('energy-power-graph-card [aria-label="Savings attribution"]').selectOption('hindsight');
+  for(const [field,value] of [['capacity','42'],['charge','5'],['discharge','5']]) {
+    const input=page.locator(`energy-power-graph-card [data-hindsight-field="${field}"]`);
+    await input.fill(value);await input.dispatchEvent('change');
+  }
+  assert.equal(await page.locator('energy-power-graph-card .hindsight-run').isEnabled(),true);
+  await page.evaluate(()=>{const root=document.querySelector('energy-power-graph-card').shadowRoot;root.querySelector('.hindsight-run').click();root.querySelector('.hindsight-cancel').click();});
+  await page.waitForFunction(()=>document.querySelector('energy-power-graph-card').shadowRoot.querySelector('.hindsight-status')?.textContent.includes('cancelled'));
+  await page.locator('energy-power-graph-card .hindsight-run').click();
+  await page.waitForFunction(()=>{const card=document.querySelector('energy-power-graph-card');return card._hindsightState?.error || card.shadowRoot.querySelector('.hindsight-status')?.textContent.startsWith('Optimal');},{},{timeout:60000});
+  assert.match(await page.locator('energy-power-graph-card .hindsight-status').textContent(),/^Optimal/);
+  assert.ok(await page.locator('energy-power-graph-card .saving-asset').count());
+  await page.locator('energy-power-graph-card .hindsight-run').click();
+  assert.match(await page.locator('energy-power-graph-card .hindsight-status').textContent(),/cached/);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await page.screenshot({path:'docs/preview-hindsight.png',fullPage:true});
+  await page.locator('energy-power-graph-card [data-hindsight-field="charge"]').fill('6');
+  await page.locator('energy-power-graph-card [data-hindsight-field="charge"]').dispatchEvent('change');
+  assert.match(await page.locator('energy-power-graph-card .hindsight-status').textContent(),/Press Run/);
+  await page.locator('energy-power-graph-card [aria-label="Savings attribution"]').selectOption('order');
+  assert.deepEqual(solverNetwork,[]);
+  console.log('Hindsight checks passed: bundled worker solve, cancel, cached result, input invalidation, mobile layout.');
   await page.evaluate(()=>window.setHistoryDays(365));
   await page.waitForFunction(()=>document.querySelector('energy-power-graph-card')._data?.period==='month');
   await page.evaluate(()=>window.setHistoryDays(1));

@@ -6,7 +6,7 @@ export const sourceKey = source => `${source.type}:${[source.stat_energy_from,so
 export function savingsSources(prefs, info={}) {
   const connections=energyConnections(prefs), bySource=new Map();
   for (const node of connections.filter(n=>n.kind==="solar" || n.kind==="battery")) {
-    if (!bySource.has(node.sourceIndex)) bySource.set(node.sourceIndex,{key:sourceKey(prefs.energy_sources[node.sourceIndex]),label:node.label,kind:node.kind,terms:[]});
+    if (!bySource.has(node.sourceIndex)) bySource.set(node.sourceIndex,{key:sourceKey(prefs.energy_sources[node.sourceIndex]),label:node.label,kind:node.kind,capacity:prefs.energy_sources[node.sourceIndex].capacity,entity_capacity:prefs.energy_sources[node.sourceIndex].entity_capacity,terms:[]});
     bySource.get(node.sourceIndex).terms.push(node);
   }
   const grids=(prefs.energy_sources || []).filter(n=>n.type==="grid");

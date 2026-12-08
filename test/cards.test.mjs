@@ -500,3 +500,18 @@ test("curtailment option defaults off, persists, and exposes the assumed replay 
  const duplicate=card(w,'graph',{hours:168,render_mode:'energy'},mockHass(prefs));await flush();
  assert.equal(duplicate.shadowRoot.querySelector('[aria-label="Allow solar curtailment in replay"]').checked,true);
 });
+
+
+test("hindsight mode requires explicit power limits, reads capacity metadata and never starts automatically",async t=>{
+ const w=setup(t),prefs=preferences();prefs.energy_sources[2].capacity=42;Object.assign(prefs.energy_sources[1],{number_energy_price:0.4,number_energy_price_export:0.1});
+ const graph=card(w,'graph',{hours:168,render_mode:'energy'},mockHass(prefs));await flush();
+ const selector=graph.shadowRoot.querySelector('[aria-label="Savings attribution"]');selector.value='hindsight';selector.dispatchEvent(new w.Event('change'));
+ assert.equal(graph.shadowRoot.querySelector('[data-hindsight-field="capacity"]').value,'42');
+ assert.equal(graph.shadowRoot.querySelector('.hindsight-run').disabled,true);
+ for(const field of ['charge','discharge']){const input=graph.shadowRoot.querySelector(`[data-hindsight-field="${field}"]`);input.value='5';input.dispatchEvent(new w.Event('change'));}
+ assert.equal(graph.shadowRoot.querySelector('.hindsight-run').disabled,false);
+ assert.equal(graph._hindsightJob,null);
+ graph.shadowRoot.querySelector('.hindsight-run').click();await flush();
+ assert.match(graph.shadowRoot.querySelector('.hindsight-status').textContent,/does not support background workers/);
+ assert.match(graph.shadowRoot.querySelector('.savings-panel').textContent,/perfect knowledge/i);
+});

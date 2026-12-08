@@ -3,3 +3,8 @@ node_modules/
 playwright-report/
 test-results/
 .local/
+
+.build/
+build-check.log
+dependency-audit.json
+build-hover.png

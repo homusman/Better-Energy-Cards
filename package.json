@@ -1,6 +1,6 @@
 {
   "name": "better-energy-cards",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Energy-dashboard-derived live power flow and power history cards for Home Assistant",
@@ -15,8 +15,9 @@
     "test:browser": "node test/browser.mjs"
   },
   "devDependencies": {
+    "@playwright/test": "1.59.1",
     "esbuild": "0.25.12",
-    "jsdom": "27.4.0",
-    "@playwright/test": "1.59.1"
+    "highs": "1.16.0",
+    "jsdom": "27.4.0"
   }
 }
